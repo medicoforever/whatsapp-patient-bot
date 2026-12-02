@@ -1,6 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
+process.env.NODE_ENV = 'test';
+
 describe('F4: Group Routing, Smart Batching & Sender Attribution', () => {
 
   test('TC-F4-01: CT Source group routes silently to CT Target group', () => {
@@ -93,23 +95,14 @@ describe('F4: Group Routing, Smart Batching & Sender Attribution', () => {
     assert.equal(attribution, '\n\n👤 *Sent by:* Dr. Vikram Patel');
   });
 
-  test('TC-F4-06: Stradus DICOM viewer & MRI protocol footer is appended to group chat reports', () => {
-    const GROUP_REPLY_FOOTER = `
-
-━━━━━━━━━━━━━━━━━━━━━━
-🖼️ *Go here to see the scan images:*
-https://view.stradus.com/
-
-🤖 *Copy-paste the clinical profile here to get suggestions regarding MRI protocols:*
-https://ai.studio/apps/86a65a19-cf2f-46de-b4d0-9a941be83604
-
-🎙️ *Radiology dictation:*
-https://ai.studio/apps/3f0807e3-2494-4289-a3a6-c12032da731c?fullscreenApplet=true
-
-📚 *MRI protocol books*
-https://notebooklm.google.com/notebook/467e8684-c512-488f-b1f7-3a450e344cd5`;
+  test('TC-F4-06: Stradus DICOM viewer & Radiology dictation footer is appended to group chat reports', async () => {
+    const { GROUP_REPLY_FOOTER } = await import('../../index.js');
 
     assert.ok(GROUP_REPLY_FOOTER.includes('https://view.stradus.com/'));
-    assert.ok(GROUP_REPLY_FOOTER.includes('https://ai.studio/apps/3f0807e3-2494-4289-a3a6-c12032da731c?fullscreenApplet=true'));
+    assert.ok(GROUP_REPLY_FOOTER.includes('https://medicoforever.github.io/Radiology-dictation-/'));
+    assert.ok(GROUP_REPLY_FOOTER.includes('https://notebooklm.google.com/notebook/467e8684-c512-488f-b1f7-3a450e344cd5'));
+    assert.equal(GROUP_REPLY_FOOTER.includes('Copy-paste the clinical profile'), false);
+    assert.equal(GROUP_REPLY_FOOTER.includes('86a65a19-cf2f-46de-b4d0-9a941be83604'), false);
+    assert.equal(GROUP_REPLY_FOOTER.includes('3f0807e3-2494-4289-a3a6-c12032da731c'), false);
   });
 });

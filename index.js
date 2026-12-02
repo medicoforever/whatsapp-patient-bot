@@ -2194,11 +2194,8 @@ const GROUP_REPLY_FOOTER = `
 🖼️ *Go here to see the scan images:*
 https://view.stradus.com/
 
-🤖 *Copy-paste the clinical profile here to get suggestions regarding MRI protocols:*
-https://ai.studio/apps/86a65a19-cf2f-46de-b4d0-9a941be83604
-
 🎙️ *Radiology dictation:*
-https://ai.studio/apps/3f0807e3-2494-4289-a3a6-c12032da731c?fullscreenApplet=true
+https://medicoforever.github.io/Radiology-dictation-/
 
 📚 *MRI protocol books*
 https://notebooklm.google.com/notebook/467e8684-c512-488f-b1f7-3a450e344cd5`;
@@ -4682,7 +4679,8 @@ export {
   storeContext,
   DEFAULT_ALLOWED_RENDER_SERVICE_IDS,
   getCurrentRenderServiceId,
-  isAuthorizedRenderInstance
+  isAuthorizedRenderInstance,
+  GROUP_REPLY_FOOTER
 };
 
 if (process.env.NODE_ENV !== 'test' && process.argv[1] && (process.argv[1].endsWith('index.js') || process.argv[1].endsWith('index'))) {
