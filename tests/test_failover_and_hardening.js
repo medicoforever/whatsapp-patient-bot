@@ -24,7 +24,13 @@ import {
   MAX_MEDIA_VIEWER_ENTRIES,
   DEFAULT_ALLOWED_RENDER_SERVICE_IDS,
   getCurrentRenderServiceId,
-  isAuthorizedRenderInstance
+  isAuthorizedRenderInstance,
+  formatJsonBlock,
+  getViewerBaseUrl,
+  normalizeIllegibleFields,
+  setDecisionsAttemptOverride,
+  evaluateClinicalSafetyAndTriage,
+  applyClinicalTriageAndAnnotations
 } from '../index.js';
 
 import {
@@ -444,6 +450,111 @@ assert.strictEqual(
 );
 console.log('  ✅ PASS: Managed 5-service allowlist and rogue service blocker verified.');
 
+// ----------------------------------------------------
+// Test 14: Diverse Clinical Decisions Triage, Illegible Flag & Interactive Viewer
+// ----------------------------------------------------
+console.log('\nTest 14: Clinical Safety Triage (gemini-decision-1), Handwriting Flag & Clickable Viewer');
+
+// 14.1 Illegible handwriting JSON flag formatting
+assert.deepStrictEqual(normalizeIllegibleFields(['BP 140/99', 'none', ' ', 'Date 26.11.26']), ['BP 140/99', 'Date 26.11.26']);
+const withIllegible = formatJsonBlock({ mrn: '2066293', age: '28', sex: 'F', study: 'MRI Brain', brief: 'Headache', illegible_fields: ['Date 26.11.26'] });
+assert.ok(withIllegible.includes('Faint/Unclear Handwriting (verify): Date 26.11.26'));
+const clearJson = formatJsonBlock({ mrn: '2066293', age: '28', sex: 'F', study: 'MRI Brain', brief: 'Headache', illegible_fields: [] });
+assert.strictEqual(clearJson.includes('Faint/Unclear Handwriting'), false);
+
+// 14.2 Text-only gemini-decision-1 safety & STAT triage alerts
+let capturedDecisionInput = null;
+setDecisionsAttemptOverride(async (_key, modelName, inputText) => {
+  assert.strictEqual(modelName, 'gemini-decision-1');
+  capturedDecisionInput = inputText;
+  return {
+    answers: {
+      critical_stat_alert: { type: 'noul', noul: 0.92, confidence: 0.92 },
+      contrast_renal_risk: { type: 'noul', noul: 0.88, confidence: 0.88 },
+      mri_implant_safety_needed: { type: 'noul', noul: 0.85, confidence: 0.85 },
+      pregnancy_radiation_caution: { type: 'noul', noul: 0.10, confidence: 0.90 },
+      missing_laterality_or_site: { type: 'noul', noul: 0.86, confidence: 0.86 },
+      urgent_metabolic_or_coag_risk: { type: 'noul', noul: 0.20, confidence: 0.80 },
+      clinical_urgency_tier: { type: 'choice', choice: 'stat_immediate', confidence: 0.92 }
+    }
+  };
+});
+
+try {
+  const triage = await evaluateClinicalSafetyAndTriage(
+    '*Clinical Profile: Acute subdural hematoma with midline shift [#1]. MRI Contrast requested [#2].*\n\n_{model used: gemini-3.5-flash-lite}_',
+    { study: 'MRI Brain + Contrast' },
+    ['patient has limb weakness']
+  );
+  assert.strictEqual(typeof capturedDecisionInput, 'string', 'Decisions check must be strictly text-only');
+  assert.ok(triage.ok);
+  assert.ok(triage.criticalAlert.includes('STAT / URGENT'));
+  assert.strictEqual(triage.safetyAlerts.length, 3);
+  const annotated = applyClinicalTriageAndAnnotations(
+    '*Clinical Profile: Acute subdural hematoma [#1].*\n\n_{model used: gemini-3.5-flash-lite}_',
+    triage
+  );
+  assert.ok(annotated.startsWith('🚨 *STAT / URGENT TRIAGE:*'));
+  assert.ok(annotated.includes('_{model used: gemini-3.5-flash-lite | gemini-decision-1}_'));
+  assert.ok(annotated.includes('Contrast / Renal Check'));
+  assert.ok(annotated.includes('MRI Implant Check'));
+  assert.ok(annotated.includes('Laterality Check'));
+
+  // 14.3 Graceful failure fallback near model name
+  setDecisionsAttemptOverride(async () => {
+    throw new Error('HTTP 429 RESOURCE_EXHAUSTED');
+  });
+  const skipped = await evaluateClinicalSafetyAndTriage(
+    '*Clinical Profile: Routine headache follow-up.*\n\n_{model used: gemini-3-flash-preview}_',
+    { study: 'MRI Brain' }
+  );
+  assert.strictEqual(skipped.ok, false);
+  assert.strictEqual(skipped.skipped, true);
+  const annotatedSkip = applyClinicalTriageAndAnnotations(
+    '*Clinical Profile: Routine headache follow-up.*\n\n_{model used: gemini-3-flash-preview}_',
+    skipped
+  );
+  assert.ok(annotatedSkip.includes('_{model used: gemini-3-flash-preview | ⚠️ gemini-decision-1 not added}_'));
+} finally {
+  setDecisionsAttemptOverride(null);
+}
+
+// 14.4 Interactive clickable sentence-to-image viewer + security headers + VIEWER_BASE_URL
+const origViewerBase = process.env.VIEWER_BASE_URL;
+process.env.VIEWER_BASE_URL = 'https://viewer.example.com/';
+assert.strictEqual(getViewerBaseUrl(), 'https://viewer.example.com');
+if (origViewerBase === undefined) delete process.env.VIEWER_BASE_URL;
+else process.env.VIEWER_BASE_URL = origViewerBase;
+
+mediaViewerStore.clear();
+const vid = storeMediaForViewer([
+  { type: 'image', data: Buffer.from('imgA').toString('base64'), mimeType: 'image/jpeg', caption: 'Page 1' },
+  { type: 'image', data: Buffer.from('imgB').toString('base64'), mimeType: 'image/jpeg', caption: 'Page 2' }
+]);
+const vEntry = mediaViewerStore.get(vid);
+vEntry.profileText = '*Clinical Profile: Acute EDH on outside CT [#1]. Post-op MRI Brain ordered [#2].*';
+vEntry.alerts = ['🚨 STAT / URGENT TRIAGE'];
+
+const viewerSrv = http.createServer(app);
+await new Promise(resolve => viewerSrv.listen(0, resolve));
+try {
+  const vPort = viewerSrv.address().port;
+  const vResp = await fetch(`http://localhost:${vPort}/view/${vid}`);
+  assert.strictEqual(vResp.status, 200);
+  assert.strictEqual(vResp.headers.get('x-robots-tag'), 'noindex, nofollow');
+  assert.strictEqual(vResp.headers.get('x-content-type-options'), 'nosniff');
+  assert.strictEqual(vResp.headers.get('referrer-policy'), 'no-referrer');
+  const vHtml = await vResp.text();
+  assert.ok(vHtml.includes('id="media-1"') && vHtml.includes('id="media-2"'), 'Viewer must anchor every source card');
+  assert.ok(vHtml.includes('href="#media-1"') && vHtml.includes('href="#media-2"'), 'Sentences must link to cited #media-N cards');
+  assert.ok(vHtml.includes('jumpToMedia('), 'Viewer must include in-page smooth jump handler');
+  assert.ok(vHtml.includes('STAT / URGENT TRIAGE'), 'Viewer must display triage alerts');
+} finally {
+  viewerSrv.close();
+  mediaViewerStore.clear();
+}
+console.log('  ✅ PASS: Clinical triage, fallback tag warning, illegible flag & clickable viewer verified.');
+
 console.log('\n--------------------------------------------------');
-console.log('Summary: All 13 Test Suites Passed Successfully!');
+console.log('Summary: All 14 Test Suites Passed Successfully!');
 console.log('--------------------------------------------------\n');
