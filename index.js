@@ -4238,10 +4238,131 @@ function setDecisionsAttemptOverride(fn) {
   decisionsAttemptOverride = fn;
 }
 
+const MODALITY_LABELS = {
+  ct: 'CT',
+  mri: 'MRI',
+  us: 'US / Doppler',
+  dx: 'X-Ray / Fluoro',
+  mg: 'Mammography',
+  nm: 'Nuclear Medicine',
+  pt: 'PET-CT',
+  unspecified: 'Unspecified'
+};
+
+const SUB_REGION_LABELS = {
+  brain_neuro_ent: 'Brain & Head / ENT',
+  spine_plexus: 'Spine & Plexus',
+  neck_thyroid_parathyroid: 'Neck / Thyroid / Parathyroid',
+  chest_lungs_pleura: 'Chest / Lungs / Pleura',
+  cardiac_coronary_vascular: 'Cardiac / Coronary / Vascular',
+  abdomen_hepatobiliary_gi: 'Abdomen / Hepatobiliary & GI',
+  renal_urology: 'Renal / Urology',
+  ob_gyn_breast: 'OB-GYN & Breast',
+  msk_ortho_joints_soft_tissue: 'MSK / Joints & Soft Tissue',
+  whole_body_onco_trauma: 'Whole Body (Onco / Trauma)',
+  interventional_procedure: 'Interventional / Guided Procedure',
+  other_or_unspecified: 'General / Mixed'
+};
+
+const SUB_SUB_PROTOCOL_LABELS = {
+  plain_non_contrast: 'Plain (Non-Contrast)',
+  plain_and_contrast: 'Plain + Contrast (P+C)',
+  limited_or_screening: 'Limited / Screening',
+  stroke_code_protocol: 'Stroke Code Protocol',
+  trauma_polytrauma: 'Trauma / Polytrauma',
+  angiography_ct_mr: 'Angiography (CT / MR)',
+  cardiac_coronary_stress: 'Cardiac / Coronary / Stress',
+  hrct_high_res: 'HRCT High-Resolution',
+  pituitary_orbit_pns_iac: 'Pituitary / Orbit / PNS / Temporal Bone',
+  mrcp_biliary_pancreatic: 'MRCP / Biliary-Pancreatic',
+  prostate_rectum_anorectum_pelvis: 'Prostate / Rectum / Anorectum Pelvis',
+  fetal_ob_gynae: 'Fetal / OB Growth / Gyn HSG',
+  doppler_arterial_venous: 'Arterial / Venous / Carotid / Organ Doppler',
+  av_fistula_or_transplant: 'AV Fistula / Transplant Doppler',
+  uro_fluoro_calculus: 'KUB / IVU / MCU / RGU Calculus',
+  msk_joint_nerve_sports: 'Joint / MOCART / Nerve MSK',
+  bedside_portable_icu: 'Bedside / Portable ICU',
+  breast_mammo_cem_biopsy: 'Mammo / CEM / Breast MRI / VAB',
+  guided_biopsy_drainage: 'Guided Biopsy / FNAC / Drainage',
+  nm_renogram_gfr: 'DTPA / EC / DMSA Renogram & GFR',
+  nm_thyroid_parathyroid_i131: 'Thyroid / Sestamibi / I-131',
+  nm_gi_bone_lung_brain: 'Bone / HIDA / GI Bleed / Lung / TRODAT',
+  pet_ct_fdg_oncology: 'F-18 FDG Whole Body PET-CT',
+  pet_ct_targeted_tracer: 'Ga-68 PSMA / DOTATOC / Pentixafor PET-CT',
+  myelogram_or_special_dx: 'Myelogram / Flex-Ext / Special DX',
+  followup_comparison: 'Follow-Up / Post-Op Comparison',
+  unspecified_standard: 'Standard Protocol'
+};
+
 const CLINICAL_TRIAGE_QUESTIONS = {
+  main_modality: {
+    type: 'choice',
+    instructions: 'Select the PRIMARY imaging modality requested or indicated:',
+    criteria: {
+      ct: 'CT Scan (plain, contrast, CT angio, HRCT, stroke/trauma CT, coronary CTA, myelogram).',
+      mri: 'MRI Scan (plain/contrast, limited, MRCP, fetal MRI, cardiac CMR, MRA, brachial plexus).',
+      us: 'Ultrasound or Doppler (abdomen, KUB, OB, neurosonogram, limb/carotid/renal/liver/AVF doppler, breast/thyroid/scrotum, guided biopsy).',
+      dx: 'X-Ray or Fluoroscopy (chest PA/AP/bedside, spine/joint radiographs, IVU, HSG, MCU, ascending urethrogram).',
+      mg: 'Mammography (screening/diagnostic mammogram, CEM contrast mammogram, specimen, stereotactic/tomo VAB).',
+      nm: 'Nuclear Medicine Scintigraphy/SPECT (DTPA/EC/DMSA renogram, thyroid, sestamibi, I-131, MDP bone, HIDA, GI bleed, gastric emptying, lung perfusion, MUGA, stress MPI, TRODAT).',
+      pt: 'PET-CT (Whole body F-18 FDG, Ga-68 PSMA, Ga-68 DOTATOC, Ga-68 Pentixafor).',
+      unspecified: 'No imaging modality clearly specified.'
+    }
+  },
+  sub_region: {
+    type: 'choice',
+    instructions: 'Select the PRIMARY anatomical or functional sub-region:',
+    criteria: {
+      brain_neuro_ent: 'Brain, stroke code, pituitary, sella, orbit, temporal bone, PNS, facial bones, neurosonogram.',
+      spine_plexus: 'Cervical/dorsal/lumbosacral/whole spine, myelogram, brachial plexus.',
+      neck_thyroid_parathyroid: 'Neck soft tissue, thyroid, parathyroid, carotid-vertebral vessels.',
+      chest_lungs_pleura: 'Chest X-ray, HRCT lungs, thorax CT/MRI, lung perfusion, pleural/chest US.',
+      cardiac_coronary_vascular: 'Coronary CTA, TAVI, CABG, calcium score, CMR, MUGA, stress MPI, aorta, CTPA pulmonary angio, peripheral arterial/venous/AVF vascular.',
+      abdomen_hepatobiliary_gi: 'Abdomen, liver, triphasic HCC, MRCP, HIDA, gastric emptying, GI bleed/Meckel, IHPS, intussusception, rectum/anorectum.',
+      renal_urology: 'KUB, renal angio, IVU, MCU, RGU urethrogram, kidney/transplant doppler, DTPA/EC/DMSA renogram, prostate MRI.',
+      ob_gyn_breast: 'Obstetric growth/AFI/doppler, early pregnancy, fetal brain MRI, pelvis/saline sonogram, HSG, breast US/MRI/mammogram/VAB.',
+      msk_ortho_joints_soft_tissue: 'Shoulder, elbow, wrist, hand, hip, bony pelvis, knee/MOCART, ankle, foot, long bones, nerve/tendoachilles US.',
+      whole_body_onco_trauma: 'Whole body polytrauma CT, whole body PET-CT oncology, bone scan, I-131 WBS, lymphoscintigraphy.',
+      interventional_procedure: 'Image-guided biopsy, FNAC, aspiration, pigtail drainage/removal, saline reduction, I-131 therapy.',
+      other_or_unspecified: 'Not clearly localized.'
+    }
+  },
+  sub_sub_protocol: {
+    type: 'choice',
+    instructions: 'Select the MOST SPECIFIC study protocol / template variant:',
+    criteria: {
+      plain_non_contrast: 'Standard plain / non-contrast study.',
+      plain_and_contrast: 'Plain + IV contrast / CECT / multiphasic contrast study.',
+      limited_or_screening: 'Limited study, spine screening, or interval follow-up check.',
+      stroke_code_protocol: 'Acute Stroke Code / MRI stroke / CT stroke workup.',
+      trauma_polytrauma: 'Acute trauma brain/cervical spine or whole body polytrauma CT.',
+      angiography_ct_mr: 'CT/MR angiography (cerebral, neck, aorta, pulmonary CTPA, renal, abdominal, lower limb runoff).',
+      cardiac_coronary_stress: 'Coronary CTA, TAVI, post-CABG, calcium score, triple rule-out, cardiac CMR, MUGA, stress MPI.',
+      hrct_high_res: 'HRCT lungs or HRCT temporal bones.',
+      pituitary_orbit_pns_iac: 'Dedicated pituitary, sella, orbit, PNS, temporal bone/mastoid.',
+      mrcp_biliary_pancreatic: 'MRCP or HIDA biliary/pancreatic study.',
+      prostate_rectum_anorectum_pelvis: 'Dedicated MRI prostate, rectum, anorectum/fistula, or deep pelvis.',
+      fetal_ob_gynae: 'Fetal MRI, OB growth/AFI/doppler, early pregnancy, saline sonogram, HSG.',
+      doppler_arterial_venous: 'Arterial, venous, carotid, iliac, liver/portal, native renal, or penile Doppler.',
+      av_fistula_or_transplant: 'Upper limb AV fistula mapping/doppler or renal/liver transplant evaluation.',
+      uro_fluoro_calculus: 'CT KUB plain, US KUB, IVU, MCU, or ascending urethrogram (RGU).',
+      msk_joint_nerve_sports: 'Dedicated joint/extremity (knee, shoulder, wrist, ankle, hip, MOCART) or peripheral nerve US.',
+      bedside_portable_icu: 'Bedside CXR, bedside US/doppler, bedside neurosonogram, central line/pneumothorax check.',
+      breast_mammo_cem_biopsy: 'Mammogram, CEM contrast mammogram, breast MRI/US, specimen, stereo/tomo VAB.',
+      guided_biopsy_drainage: 'Guided FNAC/biopsy/aspiration, pigtail drainage/removal, saline reduction.',
+      nm_renogram_gfr: 'Tc-99m DTPA/EC renogram, GFR, or DMSA cortical scan.',
+      nm_thyroid_parathyroid_i131: 'Thyroid scan, sestamibi parathyroid, I-131 whole body or radioiodine therapy.',
+      nm_gi_bone_lung_brain: 'MDP bone scan, GI bleed/Meckel, gastric emptying, lung perfusion, lymphoscintigraphy, TRODAT.',
+      pet_ct_fdg_oncology: 'Whole body F-18 FDG PET-CT.',
+      pet_ct_targeted_tracer: 'Ga-68 PSMA, DOTATOC, or Pentixafor PET-CT.',
+      myelogram_or_special_dx: 'CT myelogram, flexion/extension spine, lordotic CXR, mastoid/TMJ/sella radiograph.',
+      followup_comparison: 'Post-op or known-lesion interval follow-up comparison.',
+      unspecified_standard: 'Standard study protocol not otherwise specified.'
+    }
+  },
   critical_stat_alert: {
     type: 'noul',
-    instructions: 'Does this clinical summary mention an acute critical/life-threatening emergency or Neuro ICU / acute bleed / stroke / trauma finding (e.g., acute bleed, EDH, SDH, SAH, contusion, midline shift, herniation, acute stroke, pneumothorax, haemothorax, cord compression, ICU admission, or GCS <= 14)?',
+    instructions: 'Is there an acute critical/STAT emergency (acute ICH/EDH/SDH/SAH, midline shift, acute stroke, polytrauma, ICU, tension pneumothorax/PE/aortic dissection, intussusception, GCS <= 14)?',
     criteria: {
       true_description: 'Active acute bleed, brain contusion, SAH, EDH, SDH, midline shift, acute stroke, pneumothorax, Neuro ICU care, or depressed GCS.',
       false_description: 'Stable chronic/outpatient complaint with no acute emergency or ICU pathology.'
@@ -4249,62 +4370,83 @@ const CLINICAL_TRIAGE_QUESTIONS = {
   },
   contrast_renal_risk: {
     type: 'noul',
-    instructions: 'Is an intravenous contrast imaging study (CECT, with contrast, Gd, CTA, Angiogram) requested/mentioned OR renal disease/cyst/AKI/CKD mentioned WITHOUT a numeric Serum Creatinine or eGFR lab value documented?',
+    instructions: 'Is IV contrast (CECT, with contrast, Gd, CTA, Angiogram, CEM, IVU, TAVI) requested/planned OR CKD/renal failure noted WITHOUT a documented numeric Serum Creatinine or eGFR value?',
     criteria: {
-      true_description: 'Requests or mentions IV contrast (e.g. with contrast, CECT, CTA) or kidney pathology AND no numeric creatinine/eGFR value is present.',
-      false_description: 'No contrast/renal mention, OR a numeric creatinine/eGFR value is already documented.'
+      true_description: 'Explicit IV contrast / gadolinium / angiogram / IVU requested or CKD/renal failure without documented numeric creatinine/eGFR.',
+      false_description: 'Plain/non-contrast study (like plain CT KUB or plain brain), OR numeric creatinine/eGFR is already documented.'
     }
   },
   mri_implant_safety_needed: {
     type: 'noul',
-    instructions: 'Is MRI requested/planned while the text mentions a pacemaker, metallic implant, stent, prosthesis, aneurysm clip, shrapnel, or post-op metallic hardware without MRI clearance?',
+    instructions: 'Is MRI/CMR/MRCP/MRA planned alongside metallic hardware, pacemaker, clip, stent, prosthesis, or post-op surgical hardware without MRI clearance?',
     criteria: {
-      true_description: 'MRI scan planned alongside any metallic/electronic implant, clip, stent, prosthesis, or post-op hardware without safety clearance.',
-      false_description: 'No MRI planned or no implant/hardware risk mentioned.'
+      true_description: 'MRI scan planned alongside any metallic/electronic implant, clip, stent, prosthesis, or post-op surgical hardware without safety clearance.',
+      false_description: 'Not MRI or no implant/hardware risk mentioned.'
+    }
+  },
+  fasting_prep_required: {
+    type: 'noul',
+    instructions: 'Does the indicated study typically require fasting/glucose prep (US Abdomen/Liver, MRCP, HIDA, CECT Abdomen, Gastric Emptying, FDG PET-CT)?',
+    criteria: {
+      true_description: 'Abdominal US/CECT, MRCP, HIDA, Gastric Emptying, or FDG PET-CT needing fasting/glucose prep.',
+      false_description: 'Study does not require fasting/NPO prep.'
+    }
+  },
+  hydration_bladder_prep_needed: {
+    type: 'noul',
+    instructions: 'Does the study require full-bladder or hydration prep (US/MRI Pelvis, US KUB, Early Pregnancy, DTPA/EC Renogram, Prostate MRI)?',
+    criteria: {
+      true_description: 'Pelvic/KUB/Renogram/Early pregnancy/Prostate study needing full bladder or hydration.',
+      false_description: 'Does not require bladder or hydration prep.'
     }
   },
   pregnancy_radiation_caution: {
     type: 'noul',
-    instructions: 'Does the clinical text mention confirmed or suspected pregnancy while a CT scan, X-ray, or fluoroscopy ionizing radiation study is requested?',
+    instructions: 'Does the clinical text mention confirmed or suspected pregnancy while an ionizing CT, X-ray, NM, or PET-CT study is requested?',
     criteria: {
-      true_description: 'Confirmed or suspected pregnancy with ionizing CT/X-ray/fluoroscopy requested.',
+      true_description: 'Confirmed or suspected pregnancy with ionizing CT/X-ray/NM/PET-CT requested.',
       false_description: 'No pregnancy mentioned or non-ionizing MRI/USG.'
     }
   },
   missing_laterality_or_site: {
     type: 'noul',
-    instructions: 'Does the text describe unilateral focal symptoms (limb weakness, pain, swelling, palsy, eye/ear issue, focal trauma) or a paired-organ/extremity scan where Left vs Right vs Bilateral laterality is missing?',
+    instructions: 'Does the text describe unilateral focal symptoms (limb weakness, pain, swelling, palsy, eye/ear/breast/joint issue) or paired-organ/extremity imaging where Left vs Right vs Bilateral side is missing?',
     criteria: {
-      true_description: 'Focal extremity/paired-organ issue or request without explicit Left, Right, or Bilateral side.',
-      false_description: 'Laterality is clearly specified, or non-lateralized midline/systemic presentation.'
+      true_description: 'Focal extremity/paired-organ/joint/breast/vascular issue or request without explicit Left, Right, or Bilateral side.',
+      false_description: 'Laterality is clearly specified, or non-lateralized midline/systemic study.'
     }
   },
   urgent_metabolic_or_coag_risk: {
     type: 'noul',
-    instructions: 'Does the text document an acute high-risk metabolic or bleeding hazard (GRBS/glucose > 250 or < 70 mg/dl, contrast allergy, active anticoagulant/antiplatelet with bleed/trauma, or coagulopathy/thrombocytopenia)?',
+    instructions: 'Is there an acute high-risk metabolic or bleeding hazard (GRBS/glucose >250 or <70 mg/dl, contrast allergy, active anticoagulant/antiplatelet with bleed/trauma/biopsy/VAB/FNAC, or coagulopathy)?',
     criteria: {
-      true_description: 'Severe hyperglycemia (>250), hypoglycemia (<70), active bleed on blood thinners, contrast allergy, or coagulopathy.',
+      true_description: 'Severe hyperglycemia (>250), hypoglycemia (<70), active bleed/biopsy/procedure on blood thinners, contrast allergy, or coagulopathy.',
       false_description: 'No severe metabolic, allergy, or anticoagulation hazard mentioned.'
+    }
+  },
+  thyroid_or_tracer_prep_check: {
+    type: 'noul',
+    instructions: 'Is this a Nuclear Medicine thyroid/parathyroid/I-131 scan/therapy or PET-CT (FDG/PSMA/DOTATOC/Pentixafor) needing tracer/TSH/iodine/metformin medication prep?',
+    criteria: {
+      true_description: 'Nuclear Medicine thyroid/sestamibi/I-131/MDP/HIDA or PET-CT study requiring tracer, TSH, iodine, or diabetic medication prep.',
+      false_description: 'Not a Nuclear Medicine or PET-CT tracer study.'
+    }
+  },
+  pediatric_or_sedation_check: {
+    type: 'noul',
+    instructions: 'Is the patient pediatric/neonate/infant OR agitated/seizing/altered sensorium likely needing MRI sedation or pediatric low-dose protocol?',
+    criteria: {
+      true_description: 'Child/infant/neonate (or pediatric study like MCU/IHPS/neurosonogram), or restless/altered/seizing patient needing sedation consideration.',
+      false_description: 'Cooperative adult patient.'
     }
   },
   clinical_urgency_tier: {
     type: 'choice',
-    instructions: 'Clinical urgency tier for radiology workflow:',
+    instructions: 'Overall radiology scheduling urgency tier:',
     criteria: {
-      stat_immediate: 'Critical hemorrhage, herniation, ICU patient, acute trauma, or acute emergency.',
-      urgent_same_day: 'Acute ER presentation, inpatient, or acute worsening symptoms.',
-      routine_standard: 'Chronic stable outpatient complaint or routine follow-up.'
-    }
-  },
-  clinical_domain: {
-    type: 'choice',
-    instructions: 'Primary radiology/clinical anatomical domain:',
-    criteria: {
-      neuro_head_spine: 'Brain, head trauma, stroke, neuro, spine, neck, ENT, orbit.',
-      chest_cardiopulmonary: 'Lungs, chest, heart, mediastinum, pleura, thoracic.',
-      abdomen_pelvis: 'Abdomen, liver, kidney, ureter, GI, pelvis, urology.',
-      msk_ortho: 'Bones, joints, limbs, fracture, knee, soft tissue.',
-      general_other: 'Multi-system or non-localized.'
+      stat_immediate: 'Life/limb emergency, acute stroke/trauma/bleed, ICU/bedside urgent check.',
+      urgent_same_day: 'Acute ER/inpatient pain, obstruction, calculus, post-op check.',
+      routine_standard: 'Chronic stable outpatient or planned surveillance.'
     }
   }
 };
@@ -4390,21 +4532,18 @@ async function evaluateClinicalSafetyAndTriage(profileText, jsonData = null, ori
     const isYes = (key, threshold = 0.72) =>
       ans[key]?.type === 'noul' && Number(ans[key].noul) >= threshold;
 
-    const domainLabels = {
-      neuro_head_spine: 'Neuro / Head & Spine',
-      chest_cardiopulmonary: 'Chest / Vascular',
-      abdomen_pelvis: 'Abdomen / Pelvis',
-      msk_ortho: 'Ortho / MSK',
-      general_other: 'General / Multi-system'
-    };
     const urgencyLabels = {
       stat_immediate: '🚨 STAT / Immediate',
       urgent_same_day: '⚡ Urgent / Same-Day',
       routine_standard: '🟢 Routine'
     };
 
+    const modalityChoice = ans.main_modality?.type === 'choice' ? ans.main_modality.choice : 'unspecified';
+    const subRegionChoice = ans.sub_region?.type === 'choice' ? ans.sub_region.choice : 'other_or_unspecified';
+    const subSubConf = Number(ans.sub_sub_protocol?.confidence || 0);
+    const rawSubSub = ans.sub_sub_protocol?.type === 'choice' ? ans.sub_sub_protocol.choice : 'unspecified_standard';
+    const subSubChoice = subSubConf >= 0.30 ? rawSubSub : 'unspecified_standard';
     const urgencyChoice = ans.clinical_urgency_tier?.type === 'choice' ? ans.clinical_urgency_tier.choice : 'routine_standard';
-    const domainChoice = ans.clinical_domain?.type === 'choice' ? ans.clinical_domain.choice : 'general_other';
     const isStatImmediate = isYes('critical_stat_alert', 0.72) || (urgencyChoice === 'stat_immediate' && Number(ans.clinical_urgency_tier?.confidence || 0) >= 0.55);
 
     let criticalAlert = null;
@@ -4413,30 +4552,48 @@ async function evaluateClinicalSafetyAndTriage(profileText, jsonData = null, ori
     }
 
     const safetyAlerts = [];
-    if (isYes('contrast_renal_risk', 0.72)) {
-      safetyAlerts.push('⚠️ *Contrast / Renal Check:* Contrast study or renal finding noted without documented eGFR / Serum Creatinine.');
+    if (isYes('contrast_renal_risk', 0.75)) {
+      safetyAlerts.push('⚠️ *Contrast / Renal Check:* IV contrast / renal workup without documented eGFR / Serum Creatinine.');
     }
     if (isYes('mri_implant_safety_needed', 0.75)) {
       safetyAlerts.push('🧲 *MRI Implant Check:* Confirm pacemaker, metallic implant, or post-op hardware MRI safety clearance.');
     }
+    if (isYes('fasting_prep_required', 0.75)) {
+      safetyAlerts.push('🍽️ *Fasting / Prep Check:* Verify 4–6h fasting (or glucose level for FDG PET-CT / US / MRCP / CECT).');
+    }
+    if (isYes('hydration_bladder_prep_needed', 0.75)) {
+      safetyAlerts.push('💧 *Hydration / Bladder Prep:* Verify full bladder / oral hydration (Pelvis / KUB / OB / Renogram).');
+    }
     if (isYes('pregnancy_radiation_caution', 0.75)) {
-      safetyAlerts.push('☢️ *Pregnancy / Radiation Check:* Confirm pregnancy risk-benefit before ionizing CT/X-ray.');
+      safetyAlerts.push('☢️ *Pregnancy / Radiation Check:* Confirm pregnancy risk-benefit before ionizing CT/X-ray/NM.');
     }
     if (isYes('missing_laterality_or_site', 0.78)) {
       safetyAlerts.push('↔️ *Laterality Check:* Focal sign/study mentioned without explicit Left/Right/Bilateral side.');
     }
     if (isYes('urgent_metabolic_or_coag_risk', 0.75)) {
-      safetyAlerts.push('🩸 *Metabolic / Bleeding Risk:* High-risk glucose, anticoagulant, allergy, or unstable vitals noted.');
+      safetyAlerts.push('🩸 *Metabolic / Coag / Allergy Risk:* Review glucose, anticoagulants (esp. for biopsy/VAB/trauma), or contrast allergy.');
+    }
+    if (isYes('thyroid_or_tracer_prep_check', 0.75)) {
+      safetyAlerts.push('⚛️ *Nuclear / PET Prep:* Verify tracer timing, TSH/iodine diet, or diabetic/metformin hold protocol.');
+    }
+    if (isYes('pediatric_or_sedation_check', 0.78)) {
+      safetyAlerts.push('🧒 *Pediatric / Sedation Check:* Verify pediatric low-dose protocol or sedation/anesthesia clearance.');
     }
 
     const effectiveTier = isStatImmediate ? 'stat_immediate' : urgencyChoice;
-    const summaryLine = `🧭 *Decision-1 Triage:* ${urgencyLabels[effectiveTier] || urgencyLabels.routine_standard} • ${domainLabels[domainChoice] || domainLabels.general_other}${safetyAlerts.length === 0 ? ' | ✅ No contrast/implant/metabolic hazards' : ''}`;
+    const modLabel = MODALITY_LABELS[modalityChoice] || MODALITY_LABELS.unspecified;
+    const subLabel = SUB_REGION_LABELS[subRegionChoice] || SUB_REGION_LABELS.other_or_unspecified;
+    const sub2Label = SUB_SUB_PROTOCOL_LABELS[subSubChoice] || SUB_SUB_PROTOCOL_LABELS.unspecified_standard;
+    const pathText = `${modLabel} ➔ ${subLabel} ➔ ${sub2Label}`;
+    const summaryLine = `🧭 *Decision-1 Classification:* ${pathText}\n• *Urgency:* ${urgencyLabels[effectiveTier] || urgencyLabels.routine_standard}${safetyAlerts.length === 0 ? ' | ✅ Standard prep / no safety flags' : ''}`;
 
     return {
       ok: true,
       skipped: false,
+      mainModality: modalityChoice,
+      subRegion: subRegionChoice,
+      subSubProtocol: subSubChoice,
       urgencyTier: effectiveTier,
-      domain: domainChoice,
       summaryLine,
       criticalAlert,
       safetyAlerts

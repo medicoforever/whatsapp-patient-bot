@@ -470,38 +470,48 @@ setDecisionsAttemptOverride(async (_key, modelName, inputText) => {
   capturedDecisionInput = inputText;
   return {
     answers: {
+      main_modality: { type: 'choice', choice: 'mri', confidence: 0.99 },
+      sub_region: { type: 'choice', choice: 'abdomen_hepatobiliary_gi', confidence: 0.96 },
+      sub_sub_protocol: { type: 'choice', choice: 'mrcp_biliary_pancreatic', confidence: 0.94 },
       critical_stat_alert: { type: 'noul', noul: 0.92, confidence: 0.92 },
       contrast_renal_risk: { type: 'noul', noul: 0.88, confidence: 0.88 },
       mri_implant_safety_needed: { type: 'noul', noul: 0.85, confidence: 0.85 },
+      fasting_prep_required: { type: 'noul', noul: 0.91, confidence: 0.91 },
+      hydration_bladder_prep_needed: { type: 'noul', noul: 0.12, confidence: 0.88 },
       pregnancy_radiation_caution: { type: 'noul', noul: 0.10, confidence: 0.90 },
       missing_laterality_or_site: { type: 'noul', noul: 0.86, confidence: 0.86 },
       urgent_metabolic_or_coag_risk: { type: 'noul', noul: 0.20, confidence: 0.80 },
-      clinical_urgency_tier: { type: 'choice', choice: 'stat_immediate', confidence: 0.92 },
-      clinical_domain: { type: 'choice', choice: 'neuro_head_spine', confidence: 0.98 }
+      thyroid_or_tracer_prep_check: { type: 'noul', noul: 0.05, confidence: 0.95 },
+      pediatric_or_sedation_check: { type: 'noul', noul: 0.08, confidence: 0.92 },
+      clinical_urgency_tier: { type: 'choice', choice: 'stat_immediate', confidence: 0.92 }
     }
   };
 });
 
 try {
   const triage = await evaluateClinicalSafetyAndTriage(
-    '*Clinical Profile: Acute subdural hematoma with midline shift [#1]. MRI Contrast requested [#2].*\n\n_{model used: gemini-3.5-flash-lite}_',
-    { study: 'MRI Brain + Contrast' },
+    '*Clinical Profile: Acute cholangitis with midline biliary obstruction [#1]. MRI Contrast / MRCP requested [#2].*\n\n_{model used: gemini-3.5-flash-lite}_',
+    { study: 'MRI + MRCP' },
     ['patient has limb weakness']
   );
   assert.strictEqual(typeof capturedDecisionInput, 'string', 'Decisions check must be strictly text-only');
   assert.ok(triage.ok);
+  assert.strictEqual(triage.mainModality, 'mri');
+  assert.strictEqual(triage.subRegion, 'abdomen_hepatobiliary_gi');
+  assert.strictEqual(triage.subSubProtocol, 'mrcp_biliary_pancreatic');
   assert.ok(triage.criticalAlert.includes('STAT / URGENT'));
-  assert.ok(triage.summaryLine.includes('Decision-1 Triage') && triage.summaryLine.includes('Neuro / Head & Spine'));
-  assert.strictEqual(triage.safetyAlerts.length, 3);
+  assert.ok(triage.summaryLine.includes('MRI ➔ Abdomen / Hepatobiliary & GI ➔ MRCP / Biliary-Pancreatic'));
+  assert.strictEqual(triage.safetyAlerts.length, 4);
   const annotated = applyClinicalTriageAndAnnotations(
-    '*Clinical Profile: Acute subdural hematoma [#1].*\n\n_{model used: gemini-3.5-flash-lite}_',
+    '*Clinical Profile: Acute cholangitis [#1].*\n\n_{model used: gemini-3.5-flash-lite}_',
     triage
   );
   assert.ok(annotated.startsWith('🚨 *STAT / URGENT TRIAGE:*'));
   assert.ok(annotated.includes('_{model used: gemini-3.5-flash-lite | gemini-decision-1}_'));
-  assert.ok(annotated.includes('🧭 *Decision-1 Triage:*'));
+  assert.ok(annotated.includes('🧭 *Decision-1 Classification:* MRI ➔ Abdomen / Hepatobiliary & GI ➔ MRCP / Biliary-Pancreatic'));
   assert.ok(annotated.includes('Contrast / Renal Check'));
   assert.ok(annotated.includes('MRI Implant Check'));
+  assert.ok(annotated.includes('Fasting / Prep Check'));
   assert.ok(annotated.includes('Laterality Check'));
 
   // 14.3 Graceful failure fallback near model name
