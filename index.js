@@ -112,7 +112,9 @@ const CONFIG = {
 **MODE 1: CLINICAL PROFILE GENERATION**
 When provided with medical files (images, PDFs, audio recordings, or video files) and/or text context, you extract and analyze all content to create a concise and comprehensive "Clinical Profile".
 
-IMPORTANT INSTRUCTION - IF THE HANDWRITTEN TEXT IS NOT LEGIBLE, FEEL FREE TO USE CODE INTERPRETATION AND LOGIC IN THE CONTEXT OF OTHER TEXTS TO DECIPHER THE ILLEGIBLE TEXT
+IMPORTANT INSTRUCTION - HANDWRITING & CLINICAL CROSS-CHECKING:
+- When handwritten text is faint, cursive, overwritten, or unclear, carefully cross-check against printed headers, patient context, vitals, renal labs (Creatinine/eGFR), drug names/doses, laterality (Right/Left/Bilateral), dates, and other pages in the batch to decipher the best clinical reading.
+- NEVER invent or guess high-risk numbers (Creatinine/eGFR, drug doses, BP, MRN, dates) silently when smudged/ambiguous: provide your best context-supported reading AND log the exact ambiguity + alternatives + file number in "illegible_fields" inside <<JSON>>.
 
 FOR AUDIO FILES: Transcribe the audio content carefully and extract all relevant medical information mentioned.
 
@@ -151,7 +153,7 @@ Return ONLY the single formatted paragraph described above.
 
 IMPORTANT ADDITIONAL OUTPUT:
 After the Clinical Profile paragraph, you MUST output a second line (separated by a blank line) in EXACTLY this format:
-<<JSON>>{"mrn":"<Registration Number/MRN or Not mentioned>","age":"<age or unknown>","sex":"<M/F/unknown>","study":"<imaging study indicated or Not mentioned>","brief":"<very concise reason for scan using abbreviations like H/o, C/o, K/c/o, etc., mentioning duration of symptoms>","illegible_fields":["<exact faint, overwritten, or ambiguous handwritten date/number/drug/term that could be misread, or leave as [] if all text is clear>"]}<<JSON>>
+<<JSON>>{"mrn":"<Registration Number/MRN or Not mentioned>","age":"<age or unknown>","sex":"<M/F/unknown>","study":"<imaging study indicated or Not mentioned>","brief":"<very concise reason for scan using abbreviations like H/o, C/o, K/c/o, etc., mentioning duration of symptoms>","illegible_fields":["<ambiguous handwritten date/lab/drug/vital with likely alternative reading & [#N] file tag if >1 file, e.g. 'Creatinine 1.2 vs 1.7 [#3]', or [] if all text is clear>"]}<<JSON>>
 
 Rules for the JSON line:
 - mrn: Extract the patient's Medical Record Number (MRN), Registration Number, ID, UID, or IP/OP number from the content. If not found, use "Not mentioned".
@@ -159,7 +161,7 @@ Rules for the JSON line:
 - sex: Extract patient sex/gender from the content. Use "M" for male, "F" for female. If not found, use "unknown".
 - study: The imaging study that is currently indicated/requested (e.g., "CT Thorax", "MRI Brain", "USG Abdomen"). If not obvious from the content, use "Not mentioned".
 - brief: A very short clinical summary using medical abbreviations. Example: "H/o fever and cough for 4 days, SOB for 2 days, K/c/o ILD, Now scan done to r/o infective exacerbation" or "C/o Giddiness for 15 days, slurred speech for 5 days, Right upper limb weakness for 2 days, K/c/o HTN/DM, Now scan done to r/o cerebellar infarct"
-- illegible_fields: JSON array of short strings naming any handwritten dates, numbers, vitals, drugs, or clinical terms that are faint, overwritten, blurry, or hard to read (e.g. ["BP 140/99", "Date 26.11.26"]). Return [] if everything is clearly printed or cleanly legible.
+- illegible_fields: JSON array of concise verification items for ANY handwritten date, vital, lab (Creatinine/eGFR/INR/Hb), drug/dose, laterality, or clinical term that is faint, overwritten, blurry, or ambiguous. When multi-file input is given, include the likely alternatives and [#N] source tag (e.g. ["BP 140/99 vs 140/80 [#2]", "Date 26/11 vs 28/11 [#1]", "Drug illegible after 'Tab.' [#2]"]). Return [] if everything is printed or clearly legible.
 
 
 **MODE 2: FOLLOW-UP INTERACTION**
@@ -1562,7 +1564,64 @@ function extractSentenceMediaRefs(sentence, mediaCount) {
   return refs;
 }
 
-function renderInteractiveProfileHtml(entry) {
+function parseRequestedFileIndices(filesParam, mediaCount) {
+  if (!filesParam || mediaCount <= 0) return [];
+  const raw = Array.isArray(filesParam) ? filesParam.join(',') : String(filesParam);
+  const refs = extractSentenceMediaRefs(
+    raw.split(/[\s,;]+/).filter(Boolean).map(t => (t.startsWith('#') ? t : `#${t}`)).join(' '),
+    mediaCount
+  );
+  return refs;
+}
+
+function renderMediaCardsMarkup(media, viewerId, activeSet = null) {
+  let mediaHtml = '';
+  const isSubsetFocused = activeSet && activeSet.size > 0;
+  media.forEach((m, index) => {
+    const num = index + 1;
+    const cardId = `media-${num}`;
+    const isVisible = !isSubsetFocused || activeSet.has(num);
+    const hiddenStyle = isVisible ? '' : ' style="display:none;"';
+    const mediaSrcUrl = `/media/${viewerId}/${index}`;
+    const srcAttr = isVisible ? `src="${mediaSrcUrl}"` : `data-defer-src="${mediaSrcUrl}"`;
+    const caption = m.caption ? `<div class="caption">${escapeHtml(m.caption)}</div>` : '';
+    const fileName = m.fileName ? `<div class="filename">${escapeHtml(m.fileName)}</div>` : '';
+
+    if (m.type === 'image') {
+      mediaHtml += `
+        <div class="media-item" id="${cardId}"${hiddenStyle}>
+            <div class="media-index">#${num} — Image</div>
+            ${caption}${fileName}
+            <img ${srcAttr} alt="Source Image ${num}" onclick="openFullscreen(this)">
+        </div>`;
+    } else if (m.type === 'pdf') {
+      mediaHtml += `
+        <div class="media-item" id="${cardId}"${hiddenStyle}>
+            <div class="media-index">#${num} — PDF</div>
+            ${caption}${fileName}
+            <iframe ${srcAttr} class="pdf-frame"></iframe>
+            <a href="${mediaSrcUrl}" download="${escapeHtml(m.fileName || 'document.pdf')}" class="download-btn">⬇️ Download PDF</a>
+        </div>`;
+    } else if (m.type === 'audio' || m.type === 'voice') {
+      mediaHtml += `
+        <div class="media-item" id="${cardId}"${hiddenStyle}>
+            <div class="media-index">#${num} — ${m.type === 'voice' ? 'Voice Note' : 'Audio'}</div>
+            ${caption}${fileName}
+            <audio controls ${srcAttr} style="width:100%;"></audio>
+        </div>`;
+    } else if (m.type === 'video') {
+      mediaHtml += `
+        <div class="media-item" id="${cardId}"${hiddenStyle}>
+            <div class="media-index">#${num} — Video</div>
+            ${caption}${fileName}
+            <video controls ${srcAttr} style="width:100%; max-height:500px;"></video>
+        </div>`;
+    }
+  });
+  return mediaHtml;
+}
+
+function renderInteractiveProfileHtml(entry, requestedFiles = []) {
   const rawProfile = String(entry?.profileText || '').trim();
   if (!rawProfile && (!Array.isArray(entry?.alerts) || entry.alerts.length === 0)) {
     return '';
@@ -1578,25 +1637,38 @@ function renderInteractiveProfileHtml(entry) {
     const refs = extractSentenceMediaRefs(sent, mediaCount);
     const effectiveRefs = refs.length > 0 ? refs : (mediaCount === 1 ? [1] : []);
     if (effectiveRefs.length > 0) {
+      const refsJson = JSON.stringify(effectiveRefs);
+      const filesQuery = effectiveRefs.join(',');
+      const isActiveSent = requestedFiles.length > 0 && requestedFiles.length === effectiveRefs.length && effectiveRefs.every(r => requestedFiles.includes(r));
       const badgesHtml = effectiveRefs
-        .map(r => `<button type="button" class="claim-badge" data-target="${r}" onclick="jumpToMedia(${r}, event)">View #${r} ↗</button>`)
+        .map(r => `<button type="button" class="claim-badge" data-target="${r}" onclick="focusMedia([${r}], this, event)">#${r} only ↗</button>`)
         .join('');
-      return `<span class="claim-item"><span class="claim-link" onclick="jumpToMedia(${effectiveRefs[0]}, event)">${escapeHtml(sent)}</span> ${badgesHtml}</span>`;
+      return `<span class="claim-item"><a href="?files=${filesQuery}" class="claim-link${isActiveSent ? ' active-claim' : ''}" data-files="${filesQuery}" onclick="return focusMedia(${refsJson}, this, event);">${escapeHtml(sent)}</a> ${badgesHtml}</span>`;
     }
     return `<span class="claim-item"><span>${escapeHtml(sent)}</span></span>`;
   }).join(' ');
 
   const alertsHtml = (Array.isArray(entry?.alerts) && entry.alerts.length > 0)
-    ? `<div class="alerts-box">${entry.alerts.map(a => `<div class="alert-item">${escapeHtml(a)}</div>`).join('')}</div>`
+    ? `<div class="alerts-box">${entry.alerts.map(a => {
+        const alertRefs = extractSentenceMediaRefs(a, mediaCount);
+        const alertBadges = alertRefs
+          .map(r => `<button type="button" class="claim-badge" data-target="${r}" onclick="focusMedia([${r}], this, event)">Verify #${r} ↗</button>`)
+          .join('');
+        return `<div class="alert-item"><span>${escapeHtml(a)}</span>${alertBadges ? ` ${alertBadges}` : ''}</div>`;
+      }).join('')}</div>`
     : '';
 
   const filterBarHtml = mediaCount > 1
-    ? `<div class="jump-bar"><button type="button" class="jump-pill active" onclick="filterMedia(0, this)">All (${mediaCount})</button>${Array.from({ length: mediaCount }, (_, idx) => `<button type="button" class="jump-pill" onclick="jumpToMedia(${idx + 1}, event)">#${idx + 1}</button>`).join('')}</div>`
+    ? `<div class="jump-bar"><button type="button" class="jump-pill${requestedFiles.length === 0 ? ' active' : ''}" onclick="showAllMedia(this)">All (${mediaCount})</button>${Array.from({ length: mediaCount }, (_, idx) => {
+        const n = idx + 1;
+        const isSingleActive = requestedFiles.length === 1 && requestedFiles[0] === n;
+        return `<button type="button" class="jump-pill${isSingleActive ? ' active' : ''}" data-pill="${n}" onclick="focusMedia([${n}], this, event)">#${n}</button>`;
+      }).join('')}</div>`
     : '';
 
   return `
     <div class="profile-card" id="profileTop">
-      <div class="profile-title">🩺 Clinical Profile — tap any cited badge (#N) to jump straight to that image</div>
+      <div class="profile-title">🩺 Clickable Clinical Profile — tap any highlighted sentence to view ONLY its cited image(s)</div>
       ${alertsHtml}
       <div class="profile-sentences">${sentenceChips}</div>
       ${filterBarHtml}
@@ -1676,45 +1748,14 @@ app.get('/view/:viewerId', (req, res) => {
 
   res.setHeader('Cache-Control', `public, max-age=${maxAgeSeconds}`);
 
-  let mediaHtml = '';
-  media.forEach((m, index) => {
-    const cardId = `media-${index + 1}`;
-    const caption = m.caption ? `<div class="caption">${escapeHtml(m.caption)}</div>` : '';
-    const fileName = m.fileName ? `<div class="filename">${escapeHtml(m.fileName)}</div>` : '';
-
-    if (m.type === 'image') {
-      mediaHtml += `
-        <div class="media-item" id="${cardId}">
-            <div class="media-index">#${index + 1} — Image</div>
-            ${caption}${fileName}
-            <img src="/media/${viewerId}/${index}" alt="Source Image ${index + 1}" onclick="openFullscreen(this)">
-        </div>`;
-    } else if (m.type === 'pdf') {
-      mediaHtml += `
-        <div class="media-item" id="${cardId}">
-            <div class="media-index">#${index + 1} — PDF</div>
-            ${caption}${fileName}
-            <iframe src="/media/${viewerId}/${index}" class="pdf-frame"></iframe>
-            <a href="/media/${viewerId}/${index}" download="${escapeHtml(m.fileName || 'document.pdf')}" class="download-btn">⬇️ Download PDF</a>
-        </div>`;
-    } else if (m.type === 'audio' || m.type === 'voice') {
-      mediaHtml += `
-        <div class="media-item" id="${cardId}">
-            <div class="media-index">#${index + 1} — ${m.type === 'voice' ? 'Voice Note' : 'Audio'}</div>
-            ${caption}${fileName}
-            <audio controls src="/media/${viewerId}/${index}" style="width:100%;"></audio>
-        </div>`;
-    } else if (m.type === 'video') {
-      mediaHtml += `
-        <div class="media-item" id="${cardId}">
-            <div class="media-index">#${index + 1} — Video</div>
-            ${caption}${fileName}
-            <video controls src="/media/${viewerId}/${index}" style="width:100%; max-height:500px;"></video>
-        </div>`;
-    }
-  });
-
-  const interactiveProfileHtml = renderInteractiveProfileHtml(entry);
+  const requestedFiles = parseRequestedFileIndices(req.query?.files || req.query?.file, media.length);
+  const activeSet = requestedFiles.length > 0 ? new Set(requestedFiles) : null;
+  const mediaHtml = renderMediaCardsMarkup(media, viewerId, activeSet);
+  const interactiveProfileHtml = renderInteractiveProfileHtml(entry, requestedFiles);
+  const filterBannerStyle = requestedFiles.length > 0 ? 'display:flex;' : 'display:none;';
+  const filterBannerText = requestedFiles.length > 0
+    ? `🎯 Showing ONLY cited media: ${requestedFiles.map(n => `#${n}`).join(', ')} (${requestedFiles.length} of ${media.length})`
+    : '';
 
   res.send(`
     <!DOCTYPE html>
@@ -1751,18 +1792,22 @@ app.get('/view/:viewerId', (req, res) => {
             }
             .profile-title { font-size: 13px; font-weight: 700; color: #25D366; margin-bottom: 10px; }
             .alerts-box { margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
-            .alert-item { background: rgba(233, 69, 96, 0.16); border-left: 3px solid #e94560; padding: 6px 10px; border-radius: 6px; font-size: 13px; color: #ffd7df; }
-            .profile-sentences { line-height: 1.75; font-size: 14px; }
+            .alert-item { background: rgba(251, 191, 36, 0.14); border-left: 3px solid #fbbf24; padding: 7px 10px; border-radius: 6px; font-size: 13px; color: #fef3c7; }
+            .profile-sentences { line-height: 1.8; font-size: 14px; }
             .claim-item { margin-right: 4px; }
             .claim-link {
-                color: #eaeaea;
-                border-bottom: 1px dashed rgba(37, 211, 102, 0.45);
-                padding: 1px 2px;
+                color: #e2e8f0;
+                text-decoration: none;
+                border-bottom: 1.5px solid rgba(37, 211, 102, 0.55);
+                padding: 2px 3px;
                 border-radius: 4px;
                 cursor: pointer;
-                transition: background 0.15s;
+                transition: background 0.15s, color 0.15s;
             }
-            .claim-link:hover { background: rgba(37, 211, 102, 0.15); }
+            .claim-link:hover, .claim-link.active-claim {
+                background: rgba(37, 211, 102, 0.22);
+                color: #ffffff;
+            }
             .claim-badge {
                 display: inline-block;
                 border: 1px solid rgba(37, 211, 102, 0.45);
@@ -1779,6 +1824,31 @@ app.get('/view/:viewerId', (req, res) => {
             .jump-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid #2a3a5e; }
             .jump-pill { border: 1px solid #35476e; background: #0f172a; color: #cbd5e1; padding: 3px 9px; border-radius: 999px; font-size: 11px; cursor: pointer; }
             .jump-pill.active, .jump-pill:hover { border-color: #25D366; color: #25D366; }
+            .filter-banner {
+                display: none;
+                align-items: center;
+                justify-content: space-between;
+                gap: 10px;
+                background: rgba(37, 211, 102, 0.14);
+                border: 1px solid #25D366;
+                border-radius: 10px;
+                padding: 10px 14px;
+                margin-bottom: 12px;
+                font-size: 13px;
+                font-weight: 600;
+                color: #d1fae5;
+            }
+            .show-all-btn {
+                background: #25D366;
+                color: #000;
+                border: none;
+                border-radius: 999px;
+                padding: 5px 12px;
+                font-size: 12px;
+                font-weight: 700;
+                cursor: pointer;
+                flex-shrink: 0;
+            }
             .top-fab { position: fixed; right: 14px; bottom: 16px; background: #25D366; color: #000; border: none; border-radius: 999px; padding: 8px 14px; font-weight: 700; font-size: 12px; cursor: pointer; z-index: 900; box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
             .media-grid {
                 display: grid;
@@ -1875,6 +1945,11 @@ app.get('/view/:viewerId', (req, res) => {
 
         ${interactiveProfileHtml}
 
+        <div class="filter-banner" id="filterBanner" style="${filterBannerStyle}">
+            <span id="filterBannerText">${escapeHtml(filterBannerText)}</span>
+            <button type="button" class="show-all-btn" onclick="showAllMedia()">Show All (${media.length})</button>
+        </div>
+
         <div class="media-grid">
             ${mediaHtml}
         </div>
@@ -1885,25 +1960,71 @@ app.get('/view/:viewerId', (req, res) => {
         <button type="button" class="top-fab" onclick="window.scrollTo({ top: 0, behavior: 'smooth' })">↑ Profile</button>
 
         <script>
-            function filterMedia(idx, btn) {
-                document.querySelectorAll('.media-item').forEach(node => {
-                    node.style.display = (!idx || node.id === ('media-' + idx)) ? '' : 'none';
+            const TOTAL_MEDIA = ${media.length};
+            function hydrateCardMedia(node) {
+                if (!node) return;
+                node.querySelectorAll('[data-defer-src]').forEach(el => {
+                    el.setAttribute('src', el.getAttribute('data-defer-src'));
+                    el.removeAttribute('data-defer-src');
                 });
-                document.querySelectorAll('.jump-pill').forEach(p => p.classList.remove('active'));
-                if (btn) btn.classList.add('active');
             }
-            function jumpToMedia(idx, ev) {
+            function focusMedia(indices, triggerEl, ev) {
                 if (ev) {
                     ev.preventDefault();
                     ev.stopPropagation();
                 }
-                document.querySelectorAll('.media-item').forEach(node => { node.style.display = ''; });
-                const el = document.getElementById('media-' + idx);
-                if (!el) return;
-                document.querySelectorAll('.media-item.highlight-target').forEach(node => node.classList.remove('highlight-target'));
-                el.classList.add('highlight-target');
-                el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                setTimeout(() => el.classList.remove('highlight-target'), 3000);
+                const list = Array.isArray(indices) ? indices.map(Number).filter(n => n >= 1 && n <= TOTAL_MEDIA) : [Number(indices)];
+                if (list.length === 0) return false;
+                const wanted = new Set(list);
+                let firstMatch = null;
+                document.querySelectorAll('.media-item').forEach(node => {
+                    const num = parseInt((node.id || '').replace('media-', ''), 10);
+                    const match = wanted.has(num);
+                    node.style.display = match ? '' : 'none';
+                    node.classList.toggle('highlight-target', match);
+                    if (match) {
+                        hydrateCardMedia(node);
+                        if (!firstMatch) firstMatch = node;
+                    }
+                });
+                document.querySelectorAll('.claim-link.active-claim').forEach(el => el.classList.remove('active-claim'));
+                if (triggerEl && triggerEl.classList && triggerEl.classList.contains('claim-link')) {
+                    triggerEl.classList.add('active-claim');
+                }
+                document.querySelectorAll('.jump-pill').forEach(p => {
+                    const pillNum = parseInt(p.getAttribute('data-pill') || '0', 10);
+                    p.classList.toggle('active', list.length === 1 && pillNum === list[0]);
+                });
+                const banner = document.getElementById('filterBanner');
+                const bannerText = document.getElementById('filterBannerText');
+                if (banner && bannerText && TOTAL_MEDIA > 1) {
+                    bannerText.textContent = '🎯 Showing ONLY cited media: ' + list.map(n => '#' + n).join(', ') + ' (' + list.length + ' of ' + TOTAL_MEDIA + ')';
+                    banner.style.display = 'flex';
+                }
+                if (window.history && window.history.replaceState) {
+                    window.history.replaceState(null, '', window.location.pathname + '?files=' + list.join(','));
+                }
+                if (firstMatch) {
+                    (banner || firstMatch).scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }
+                return false;
+            }
+            function showAllMedia(triggerEl) {
+                document.querySelectorAll('.media-item').forEach(node => {
+                    node.style.display = '';
+                    node.classList.remove('highlight-target');
+                    hydrateCardMedia(node);
+                });
+                document.querySelectorAll('.claim-link.active-claim').forEach(el => el.classList.remove('active-claim'));
+                document.querySelectorAll('.jump-pill').forEach((p, idx) => p.classList.toggle('active', triggerEl ? p === triggerEl : idx === 0));
+                const banner = document.getElementById('filterBanner');
+                if (banner) banner.style.display = 'none';
+                if (window.history && window.history.replaceState) {
+                    window.history.replaceState(null, '', window.location.pathname);
+                }
+            }
+            function jumpToMedia(idx, ev) {
+                return focusMedia([idx], null, ev);
             }
             function openFullscreen(img) {
                 const overlay = document.getElementById('fsOverlay');
@@ -2330,9 +2451,28 @@ function stripJsonFromResponse(responseText) {
 
 function normalizeIllegibleFields(illegibleFields) {
   if (!Array.isArray(illegibleFields)) return [];
-  return illegibleFields
-    .map(f => String(f || '').trim())
-    .filter(f => f && !/^(none|nil|n\/a|clear|\[\])$/i.test(f));
+  const seen = new Set();
+  const normalized = [];
+  for (const raw of illegibleFields) {
+    let text = '';
+    if (raw && typeof raw === 'object') {
+      const field = String(raw.field || raw.label || raw.term || raw.value || '').trim();
+      const alt = String(raw.alternatives || raw.reading || raw.note || '').trim();
+      const fileRef = raw.file != null ? String(raw.file).trim() : '';
+      text = [field, alt ? `(${alt})` : '', fileRef ? (fileRef.startsWith('#') ? `[${fileRef}]` : `[#${fileRef}]`) : '']
+        .filter(Boolean)
+        .join(' ')
+        .trim();
+    } else {
+      text = String(raw || '').replace(/\s+/g, ' ').trim();
+    }
+    if (!text || /^(none|nil|n\/a|na|clear|legible|all clear|\[\])$/i.test(text)) continue;
+    const dedupeKey = text.toLowerCase();
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+    normalized.push(text);
+  }
+  return normalized;
 }
 
 function formatJsonBlock(jsonData) {
@@ -4231,419 +4371,6 @@ async function generateGeminiContent(requestContent, systemInstruction) {
   throw new Error(`All ${CONFIG.API_KEYS.length} API keys failed across all cascade models. Last error: ${lastErrorMsg}`);
 }
 
-const DECISIONS_MODEL_NAME = 'gemini-decision-1';
-let decisionsAttemptOverride = null;
-
-function setDecisionsAttemptOverride(fn) {
-  decisionsAttemptOverride = fn;
-}
-
-const MODALITY_LABELS = {
-  ct: 'CT',
-  mri: 'MRI',
-  us: 'US / Doppler',
-  dx: 'X-Ray / Fluoro',
-  mg: 'Mammography',
-  nm: 'Nuclear Medicine',
-  pt: 'PET-CT',
-  unspecified: 'Unspecified'
-};
-
-const SUB_REGION_LABELS = {
-  brain_neuro_ent: 'Brain & Head / ENT',
-  spine_plexus: 'Spine & Plexus',
-  neck_thyroid_parathyroid: 'Neck / Thyroid / Parathyroid',
-  chest_lungs_pleura: 'Chest / Lungs / Pleura',
-  cardiac_coronary_vascular: 'Cardiac / Coronary / Vascular',
-  abdomen_hepatobiliary_gi: 'Abdomen / Hepatobiliary & GI',
-  renal_urology: 'Renal / Urology',
-  ob_gyn_breast: 'OB-GYN & Breast',
-  msk_ortho_joints_soft_tissue: 'MSK / Joints & Soft Tissue',
-  whole_body_onco_trauma: 'Whole Body (Onco / Trauma)',
-  interventional_procedure: 'Interventional / Guided Procedure',
-  other_or_unspecified: 'General / Mixed'
-};
-
-const SUB_SUB_PROTOCOL_LABELS = {
-  plain_non_contrast: 'Plain (Non-Contrast)',
-  plain_and_contrast: 'Plain + Contrast (P+C)',
-  limited_or_screening: 'Limited / Screening',
-  stroke_code_protocol: 'Stroke Code Protocol',
-  trauma_polytrauma: 'Trauma / Polytrauma',
-  angiography_ct_mr: 'Angiography (CT / MR)',
-  cardiac_coronary_stress: 'Cardiac / Coronary / Stress',
-  hrct_high_res: 'HRCT High-Resolution',
-  pituitary_orbit_pns_iac: 'Pituitary / Orbit / PNS / Temporal Bone',
-  mrcp_biliary_pancreatic: 'MRCP / Biliary-Pancreatic',
-  prostate_rectum_anorectum_pelvis: 'Prostate / Rectum / Anorectum Pelvis',
-  fetal_ob_gynae: 'Fetal / OB Growth / Gyn HSG',
-  doppler_arterial_venous: 'Arterial / Venous / Carotid / Organ Doppler',
-  av_fistula_or_transplant: 'AV Fistula / Transplant Doppler',
-  uro_fluoro_calculus: 'KUB / IVU / MCU / RGU Calculus',
-  msk_joint_nerve_sports: 'Joint / MOCART / Nerve MSK',
-  bedside_portable_icu: 'Bedside / Portable ICU',
-  breast_mammo_cem_biopsy: 'Mammo / CEM / Breast MRI / VAB',
-  guided_biopsy_drainage: 'Guided Biopsy / FNAC / Drainage',
-  nm_renogram_gfr: 'DTPA / EC / DMSA Renogram & GFR',
-  nm_thyroid_parathyroid_i131: 'Thyroid / Sestamibi / I-131',
-  nm_gi_bone_lung_brain: 'Bone / HIDA / GI Bleed / Lung / TRODAT',
-  pet_ct_fdg_oncology: 'F-18 FDG Whole Body PET-CT',
-  pet_ct_targeted_tracer: 'Ga-68 PSMA / DOTATOC / Pentixafor PET-CT',
-  myelogram_or_special_dx: 'Myelogram / Flex-Ext / Special DX',
-  followup_comparison: 'Follow-Up / Post-Op Comparison',
-  unspecified_standard: 'Standard Protocol'
-};
-
-const CLINICAL_TRIAGE_QUESTIONS = {
-  main_modality: {
-    type: 'choice',
-    instructions: 'Select the PRIMARY imaging modality requested or indicated:',
-    criteria: {
-      ct: 'CT Scan (plain, contrast, CT angio, HRCT, stroke/trauma CT, coronary CTA, myelogram).',
-      mri: 'MRI Scan (plain/contrast, limited, MRCP, fetal MRI, cardiac CMR, MRA, brachial plexus).',
-      us: 'Ultrasound or Doppler (abdomen, KUB, OB, neurosonogram, limb/carotid/renal/liver/AVF doppler, breast/thyroid/scrotum, guided biopsy).',
-      dx: 'X-Ray or Fluoroscopy (chest PA/AP/bedside, spine/joint radiographs, IVU, HSG, MCU, ascending urethrogram).',
-      mg: 'Mammography (screening/diagnostic mammogram, CEM contrast mammogram, specimen, stereotactic/tomo VAB).',
-      nm: 'Nuclear Medicine Scintigraphy/SPECT (DTPA/EC/DMSA renogram, thyroid, sestamibi, I-131, MDP bone, HIDA, GI bleed, gastric emptying, lung perfusion, MUGA, stress MPI, TRODAT).',
-      pt: 'PET-CT (Whole body F-18 FDG, Ga-68 PSMA, Ga-68 DOTATOC, Ga-68 Pentixafor).',
-      unspecified: 'No imaging modality clearly specified.'
-    }
-  },
-  sub_region: {
-    type: 'choice',
-    instructions: 'Select the PRIMARY anatomical or functional sub-region:',
-    criteria: {
-      brain_neuro_ent: 'Brain, stroke code, pituitary, sella, orbit, temporal bone, PNS, facial bones, neurosonogram.',
-      spine_plexus: 'Cervical/dorsal/lumbosacral/whole spine, myelogram, brachial plexus.',
-      neck_thyroid_parathyroid: 'Neck soft tissue, thyroid, parathyroid, carotid-vertebral vessels.',
-      chest_lungs_pleura: 'Chest X-ray, HRCT lungs, thorax CT/MRI, lung perfusion, pleural/chest US.',
-      cardiac_coronary_vascular: 'Coronary CTA, TAVI, CABG, calcium score, CMR, MUGA, stress MPI, aorta, CTPA pulmonary angio, peripheral arterial/venous/AVF vascular.',
-      abdomen_hepatobiliary_gi: 'Abdomen, liver, triphasic HCC, MRCP, HIDA, gastric emptying, GI bleed/Meckel, IHPS, intussusception, rectum/anorectum.',
-      renal_urology: 'KUB, renal angio, IVU, MCU, RGU urethrogram, kidney/transplant doppler, DTPA/EC/DMSA renogram, prostate MRI.',
-      ob_gyn_breast: 'Obstetric growth/AFI/doppler, early pregnancy, fetal brain MRI, pelvis/saline sonogram, HSG, breast US/MRI/mammogram/VAB.',
-      msk_ortho_joints_soft_tissue: 'Shoulder, elbow, wrist, hand, hip, bony pelvis, knee/MOCART, ankle, foot, long bones, nerve/tendoachilles US.',
-      whole_body_onco_trauma: 'Whole body polytrauma CT, whole body PET-CT oncology, bone scan, I-131 WBS, lymphoscintigraphy.',
-      interventional_procedure: 'Image-guided biopsy, FNAC, aspiration, pigtail drainage/removal, saline reduction, I-131 therapy.',
-      other_or_unspecified: 'Not clearly localized.'
-    }
-  },
-  sub_sub_protocol: {
-    type: 'choice',
-    instructions: 'Select the MOST SPECIFIC study protocol / template variant:',
-    criteria: {
-      plain_non_contrast: 'Standard plain / non-contrast study.',
-      plain_and_contrast: 'Plain + IV contrast / CECT / multiphasic contrast study.',
-      limited_or_screening: 'Limited study, spine screening, or interval follow-up check.',
-      stroke_code_protocol: 'Acute Stroke Code / MRI stroke / CT stroke workup.',
-      trauma_polytrauma: 'Acute trauma brain/cervical spine or whole body polytrauma CT.',
-      angiography_ct_mr: 'CT/MR angiography (cerebral, neck, aorta, pulmonary CTPA, renal, abdominal, lower limb runoff).',
-      cardiac_coronary_stress: 'Coronary CTA, TAVI, post-CABG, calcium score, triple rule-out, cardiac CMR, MUGA, stress MPI.',
-      hrct_high_res: 'HRCT lungs or HRCT temporal bones.',
-      pituitary_orbit_pns_iac: 'Dedicated pituitary, sella, orbit, PNS, temporal bone/mastoid.',
-      mrcp_biliary_pancreatic: 'MRCP or HIDA biliary/pancreatic study.',
-      prostate_rectum_anorectum_pelvis: 'Dedicated MRI prostate, rectum, anorectum/fistula, or deep pelvis.',
-      fetal_ob_gynae: 'Fetal MRI, OB growth/AFI/doppler, early pregnancy, saline sonogram, HSG.',
-      doppler_arterial_venous: 'Arterial, venous, carotid, iliac, liver/portal, native renal, or penile Doppler.',
-      av_fistula_or_transplant: 'Upper limb AV fistula mapping/doppler or renal/liver transplant evaluation.',
-      uro_fluoro_calculus: 'CT KUB plain, US KUB, IVU, MCU, or ascending urethrogram (RGU).',
-      msk_joint_nerve_sports: 'Dedicated joint/extremity (knee, shoulder, wrist, ankle, hip, MOCART) or peripheral nerve US.',
-      bedside_portable_icu: 'Bedside CXR, bedside US/doppler, bedside neurosonogram, central line/pneumothorax check.',
-      breast_mammo_cem_biopsy: 'Mammogram, CEM contrast mammogram, breast MRI/US, specimen, stereo/tomo VAB.',
-      guided_biopsy_drainage: 'Guided FNAC/biopsy/aspiration, pigtail drainage/removal, saline reduction.',
-      nm_renogram_gfr: 'Tc-99m DTPA/EC renogram, GFR, or DMSA cortical scan.',
-      nm_thyroid_parathyroid_i131: 'Thyroid scan, sestamibi parathyroid, I-131 whole body or radioiodine therapy.',
-      nm_gi_bone_lung_brain: 'MDP bone scan, GI bleed/Meckel, gastric emptying, lung perfusion, lymphoscintigraphy, TRODAT.',
-      pet_ct_fdg_oncology: 'Whole body F-18 FDG PET-CT.',
-      pet_ct_targeted_tracer: 'Ga-68 PSMA, DOTATOC, or Pentixafor PET-CT.',
-      myelogram_or_special_dx: 'CT myelogram, flexion/extension spine, lordotic CXR, mastoid/TMJ/sella radiograph.',
-      followup_comparison: 'Post-op or known-lesion interval follow-up comparison.',
-      unspecified_standard: 'Standard study protocol not otherwise specified.'
-    }
-  },
-  critical_stat_alert: {
-    type: 'noul',
-    instructions: 'Is there an acute critical/STAT emergency (acute ICH/EDH/SDH/SAH, midline shift, acute stroke, polytrauma, ICU, tension pneumothorax/PE/aortic dissection, intussusception, GCS <= 14)?',
-    criteria: {
-      true_description: 'Active acute bleed, brain contusion, SAH, EDH, SDH, midline shift, acute stroke, pneumothorax, Neuro ICU care, or depressed GCS.',
-      false_description: 'Stable chronic/outpatient complaint with no acute emergency or ICU pathology.'
-    }
-  },
-  contrast_renal_risk: {
-    type: 'noul',
-    instructions: 'Is IV contrast (CECT, with contrast, Gd, CTA, Angiogram, CEM, IVU, TAVI) requested/planned OR CKD/renal failure noted WITHOUT a documented numeric Serum Creatinine or eGFR value?',
-    criteria: {
-      true_description: 'Explicit IV contrast / gadolinium / angiogram / IVU requested or CKD/renal failure without documented numeric creatinine/eGFR.',
-      false_description: 'Plain/non-contrast study (like plain CT KUB or plain brain), OR numeric creatinine/eGFR is already documented.'
-    }
-  },
-  mri_implant_safety_needed: {
-    type: 'noul',
-    instructions: 'Is MRI/CMR/MRCP/MRA planned alongside metallic hardware, pacemaker, clip, stent, prosthesis, or post-op surgical hardware without MRI clearance?',
-    criteria: {
-      true_description: 'MRI scan planned alongside any metallic/electronic implant, clip, stent, prosthesis, or post-op surgical hardware without safety clearance.',
-      false_description: 'Not MRI or no implant/hardware risk mentioned.'
-    }
-  },
-  fasting_prep_required: {
-    type: 'noul',
-    instructions: 'Does the indicated study typically require fasting/glucose prep (US Abdomen/Liver, MRCP, HIDA, CECT Abdomen, Gastric Emptying, FDG PET-CT)?',
-    criteria: {
-      true_description: 'Abdominal US/CECT, MRCP, HIDA, Gastric Emptying, or FDG PET-CT needing fasting/glucose prep.',
-      false_description: 'Study does not require fasting/NPO prep.'
-    }
-  },
-  hydration_bladder_prep_needed: {
-    type: 'noul',
-    instructions: 'Does the study require full-bladder or hydration prep (US/MRI Pelvis, US KUB, Early Pregnancy, DTPA/EC Renogram, Prostate MRI)?',
-    criteria: {
-      true_description: 'Pelvic/KUB/Renogram/Early pregnancy/Prostate study needing full bladder or hydration.',
-      false_description: 'Does not require bladder or hydration prep.'
-    }
-  },
-  pregnancy_radiation_caution: {
-    type: 'noul',
-    instructions: 'Does the clinical text mention confirmed or suspected pregnancy while an ionizing CT, X-ray, NM, or PET-CT study is requested?',
-    criteria: {
-      true_description: 'Confirmed or suspected pregnancy with ionizing CT/X-ray/NM/PET-CT requested.',
-      false_description: 'No pregnancy mentioned or non-ionizing MRI/USG.'
-    }
-  },
-  missing_laterality_or_site: {
-    type: 'noul',
-    instructions: 'Does the text describe unilateral focal symptoms (limb weakness, pain, swelling, palsy, eye/ear/breast/joint issue) or paired-organ/extremity imaging where Left vs Right vs Bilateral side is missing?',
-    criteria: {
-      true_description: 'Focal extremity/paired-organ/joint/breast/vascular issue or request without explicit Left, Right, or Bilateral side.',
-      false_description: 'Laterality is clearly specified, or non-lateralized midline/systemic study.'
-    }
-  },
-  urgent_metabolic_or_coag_risk: {
-    type: 'noul',
-    instructions: 'Is there an acute high-risk metabolic or bleeding hazard (GRBS/glucose >250 or <70 mg/dl, contrast allergy, active anticoagulant/antiplatelet with bleed/trauma/biopsy/VAB/FNAC, or coagulopathy)?',
-    criteria: {
-      true_description: 'Severe hyperglycemia (>250), hypoglycemia (<70), active bleed/biopsy/procedure on blood thinners, contrast allergy, or coagulopathy.',
-      false_description: 'No severe metabolic, allergy, or anticoagulation hazard mentioned.'
-    }
-  },
-  thyroid_or_tracer_prep_check: {
-    type: 'noul',
-    instructions: 'Is this a Nuclear Medicine thyroid/parathyroid/I-131 scan/therapy or PET-CT (FDG/PSMA/DOTATOC/Pentixafor) needing tracer/TSH/iodine/metformin medication prep?',
-    criteria: {
-      true_description: 'Nuclear Medicine thyroid/sestamibi/I-131/MDP/HIDA or PET-CT study requiring tracer, TSH, iodine, or diabetic medication prep.',
-      false_description: 'Not a Nuclear Medicine or PET-CT tracer study.'
-    }
-  },
-  pediatric_or_sedation_check: {
-    type: 'noul',
-    instructions: 'Is the patient pediatric/neonate/infant OR agitated/seizing/altered sensorium likely needing MRI sedation or pediatric low-dose protocol?',
-    criteria: {
-      true_description: 'Child/infant/neonate (or pediatric study like MCU/IHPS/neurosonogram), or restless/altered/seizing patient needing sedation consideration.',
-      false_description: 'Cooperative adult patient.'
-    }
-  },
-  clinical_urgency_tier: {
-    type: 'choice',
-    instructions: 'Overall radiology scheduling urgency tier:',
-    criteria: {
-      stat_immediate: 'Life/limb emergency, acute stroke/trauma/bleed, ICU/bedside urgent check.',
-      urgent_same_day: 'Acute ER/inpatient pain, obstruction, calculus, post-op check.',
-      routine_standard: 'Chronic stable outpatient or planned surveillance.'
-    }
-  }
-};
-
-async function callGeminiDecisions(inputText, questions = CLINICAL_TRIAGE_QUESTIONS, timeoutMs = 7000) {
-  if (!CONFIG.API_KEYS || CONFIG.API_KEYS.length === 0) {
-    CONFIG.API_KEYS = getApiKeys();
-  }
-  const keys = Array.isArray(CONFIG.API_KEYS) ? [...CONFIG.API_KEYS] : [];
-  if (!decisionsAttemptOverride && keys.length === 0) {
-    throw new Error('no_api_keys');
-  }
-
-  const attemptKeys = decisionsAttemptOverride ? (keys.length ? keys : ['mock_decision_key']) : keys.slice(0, 4);
-  let lastErr = 'no_attempt';
-
-  for (let i = 0; i < attemptKeys.length; i++) {
-    const key = attemptKeys[i];
-    const modelKeyId = `${DECISIONS_MODEL_NAME}:${key}`;
-    const cooldownUntil = modelKeyCooldowns.get(modelKeyId) || 0;
-    if (Date.now() < cooldownUntil) continue;
-
-    try {
-      const data = await runWithTimeout(async (signal) => {
-        if (decisionsAttemptOverride) {
-          return await decisionsAttemptOverride(key, DECISIONS_MODEL_NAME, inputText, questions, signal);
-        }
-        const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/decisions?key=${encodeURIComponent(key)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal,
-          body: JSON.stringify({
-            model: DECISIONS_MODEL_NAME,
-            input: String(inputText || '').slice(0, 6000),
-            questions
-          })
-        });
-        if (!res.ok) {
-          const errBody = await res.text().catch(() => '');
-          throw new Error(`HTTP ${res.status} ${errBody.slice(0, 180)}`);
-        }
-        return await res.json();
-      }, timeoutMs, `${DECISIONS_MODEL_NAME} (...${key.slice(-4)})`);
-
-      if (data && data.answers) {
-        modelKeyCooldowns.delete(modelKeyId);
-        return data;
-      }
-      throw new Error('empty_answers');
-    } catch (err) {
-      lastErr = err.message || 'decision_failed';
-      const { isRateLimit, isDailyQuota, isNonRetryable } = classifyGeminiError(lastErr);
-      if (isRateLimit) {
-        modelKeyCooldowns.set(modelKeyId, Date.now() + (isDailyQuota ? 60 * 60 * 1000 : 2 * 60 * 1000));
-      } else if (isNonRetryable) {
-        break;
-      }
-    }
-  }
-  throw new Error(lastErr);
-}
-
-async function evaluateClinicalSafetyAndTriage(profileText, jsonData = null, originalTextNotes = []) {
-  const cleanProfile = String(profileText || '')
-    .replace(/\n*_\{model used:[^}]+\}_/gi, '')
-    .trim();
-  if (!cleanProfile) {
-    return { ok: false, skipped: true, reason: 'empty_profile', criticalAlert: null, safetyAlerts: [] };
-  }
-
-  const triageInput = [
-    `Clinical Profile: ${cleanProfile}`,
-    jsonData ? `Structured Metadata: ${JSON.stringify(jsonData)}` : '',
-    Array.isArray(originalTextNotes) && originalTextNotes.length > 0
-      ? `Original Text Notes: ${originalTextNotes.join(' | ').slice(0, 1500)}`
-      : ''
-  ].filter(Boolean).join('\n');
-
-  try {
-    const res = await callGeminiDecisions(triageInput, CLINICAL_TRIAGE_QUESTIONS);
-    const ans = res?.answers || {};
-
-    const isYes = (key, threshold = 0.72) =>
-      ans[key]?.type === 'noul' && Number(ans[key].noul) >= threshold;
-
-    const urgencyLabels = {
-      stat_immediate: '🚨 STAT / Immediate',
-      urgent_same_day: '⚡ Urgent / Same-Day',
-      routine_standard: '🟢 Routine'
-    };
-
-    const modalityChoice = ans.main_modality?.type === 'choice' ? ans.main_modality.choice : 'unspecified';
-    const subRegionChoice = ans.sub_region?.type === 'choice' ? ans.sub_region.choice : 'other_or_unspecified';
-    const subSubConf = Number(ans.sub_sub_protocol?.confidence || 0);
-    const rawSubSub = ans.sub_sub_protocol?.type === 'choice' ? ans.sub_sub_protocol.choice : 'unspecified_standard';
-    const subSubChoice = subSubConf >= 0.30 ? rawSubSub : 'unspecified_standard';
-    const urgencyChoice = ans.clinical_urgency_tier?.type === 'choice' ? ans.clinical_urgency_tier.choice : 'routine_standard';
-    const isStatImmediate = isYes('critical_stat_alert', 0.72) || (urgencyChoice === 'stat_immediate' && Number(ans.clinical_urgency_tier?.confidence || 0) >= 0.55);
-
-    let criticalAlert = null;
-    if (isStatImmediate) {
-      criticalAlert = '🚨 *STAT / URGENT TRIAGE:* High-risk acute/emergency finding detected — prioritize review.';
-    }
-
-    const safetyAlerts = [];
-    if (isYes('contrast_renal_risk', 0.75)) {
-      safetyAlerts.push('⚠️ *Contrast / Renal Check:* IV contrast / renal workup without documented eGFR / Serum Creatinine.');
-    }
-    if (isYes('mri_implant_safety_needed', 0.75)) {
-      safetyAlerts.push('🧲 *MRI Implant Check:* Confirm pacemaker, metallic implant, or post-op hardware MRI safety clearance.');
-    }
-    if (isYes('fasting_prep_required', 0.75)) {
-      safetyAlerts.push('🍽️ *Fasting / Prep Check:* Verify 4–6h fasting (or glucose level for FDG PET-CT / US / MRCP / CECT).');
-    }
-    if (isYes('hydration_bladder_prep_needed', 0.75)) {
-      safetyAlerts.push('💧 *Hydration / Bladder Prep:* Verify full bladder / oral hydration (Pelvis / KUB / OB / Renogram).');
-    }
-    if (isYes('pregnancy_radiation_caution', 0.75)) {
-      safetyAlerts.push('☢️ *Pregnancy / Radiation Check:* Confirm pregnancy risk-benefit before ionizing CT/X-ray/NM.');
-    }
-    if (isYes('missing_laterality_or_site', 0.78)) {
-      safetyAlerts.push('↔️ *Laterality Check:* Focal sign/study mentioned without explicit Left/Right/Bilateral side.');
-    }
-    if (isYes('urgent_metabolic_or_coag_risk', 0.75)) {
-      safetyAlerts.push('🩸 *Metabolic / Coag / Allergy Risk:* Review glucose, anticoagulants (esp. for biopsy/VAB/trauma), or contrast allergy.');
-    }
-    if (isYes('thyroid_or_tracer_prep_check', 0.75)) {
-      safetyAlerts.push('⚛️ *Nuclear / PET Prep:* Verify tracer timing, TSH/iodine diet, or diabetic/metformin hold protocol.');
-    }
-    if (isYes('pediatric_or_sedation_check', 0.78)) {
-      safetyAlerts.push('🧒 *Pediatric / Sedation Check:* Verify pediatric low-dose protocol or sedation/anesthesia clearance.');
-    }
-
-    const effectiveTier = isStatImmediate ? 'stat_immediate' : urgencyChoice;
-    const modLabel = MODALITY_LABELS[modalityChoice] || MODALITY_LABELS.unspecified;
-    const subLabel = SUB_REGION_LABELS[subRegionChoice] || SUB_REGION_LABELS.other_or_unspecified;
-    const sub2Label = SUB_SUB_PROTOCOL_LABELS[subSubChoice] || SUB_SUB_PROTOCOL_LABELS.unspecified_standard;
-    const pathText = `${modLabel} ➔ ${subLabel} ➔ ${sub2Label}`;
-    const summaryLine = `🧭 *Decision-1 Classification:* ${pathText}\n• *Urgency:* ${urgencyLabels[effectiveTier] || urgencyLabels.routine_standard}${safetyAlerts.length === 0 ? ' | ✅ Standard prep / no safety flags' : ''}`;
-
-    return {
-      ok: true,
-      skipped: false,
-      mainModality: modalityChoice,
-      subRegion: subRegionChoice,
-      subSubProtocol: subSubChoice,
-      urgencyTier: effectiveTier,
-      summaryLine,
-      criticalAlert,
-      safetyAlerts
-    };
-  } catch (err) {
-    log('⚠️', `gemini-decision-1 triage skipped: ${err.message}`);
-    return {
-      ok: false,
-      skipped: true,
-      reason: err.message || 'unavailable',
-      summaryLine: null,
-      criticalAlert: null,
-      safetyAlerts: []
-    };
-  }
-}
-
-function annotateModelTag(text, statusLabel) {
-  const input = String(text || '');
-  if (!statusLabel) return input;
-  const tagRegex = /_\{model used:\s*([^}]+)\}_/i;
-  if (tagRegex.test(input)) {
-    return input.replace(tagRegex, (_m, model) => `_{model used: ${model.trim()} | ${statusLabel}}_`);
-  }
-  return `${input}\n\n_{${statusLabel}}_`;
-}
-
-function applyClinicalTriageAndAnnotations(profileText, triageResult) {
-  let out = String(profileText || '').trim();
-  const statusLabel = triageResult?.ok
-    ? 'gemini-decision-1'
-    : '⚠️ gemini-decision-1 not added';
-  out = annotateModelTag(out, statusLabel);
-
-  if (triageResult?.criticalAlert) {
-    out = `${triageResult.criticalAlert}\n\n${out}`;
-  }
-  const footerBlocks = [];
-  if (triageResult?.summaryLine) {
-    footerBlocks.push(triageResult.summaryLine);
-  }
-  if (Array.isArray(triageResult?.safetyAlerts) && triageResult.safetyAlerts.length > 0) {
-    footerBlocks.push(...triageResult.safetyAlerts);
-  }
-  if (footerBlocks.length > 0) {
-    out += `\n\n${footerBlocks.join('\n')}`;
-  }
-  return out;
-}
-
 async function runStartupRecovery() {
   const pendingModel = getPendingMediaModel();
   if (pendingModel) {
@@ -4953,24 +4680,16 @@ Today's current date is ${currentDate}. Please pay extremely close attention to 
       throw new Error('Received empty response from AI');
     }
 
-    // Evaluate diverse text-only safety & triage alerts via gemini-decision-1 (zero extra image bandwidth)
-    const triageResult = await evaluateClinicalSafetyAndTriage(rawPrimaryBody, jsonData, allOriginalText);
-    const primaryResponseText = applyClinicalTriageAndAnnotations(rawPrimaryBody, triageResult);
+    const primaryResponseText = rawPrimaryBody.trim();
 
     if (viewerId && mediaViewerStore.has(viewerId)) {
       const viewerEntry = mediaViewerStore.get(viewerId);
       viewerEntry.profileText = rawPrimaryBody.replace(/\n*_\{model used:[^}]+\}_/gi, '').trim();
       viewerEntry.study = jsonData?.study || '';
-      const viewerAlerts = [
-        ...(triageResult?.criticalAlert ? [triageResult.criticalAlert.replace(/\*/g, '')] : []),
-        ...(triageResult?.summaryLine ? [triageResult.summaryLine.replace(/\*/g, '')] : []),
-        ...(triageResult?.safetyAlerts || []).map(a => a.replace(/\*/g, ''))
-      ];
       const illegibleList = normalizeIllegibleFields(jsonData?.illegible_fields);
-      if (illegibleList.length > 0) {
-        viewerAlerts.push(`✍️ Faint/Unclear Handwriting (verify): ${illegibleList.join(', ')}`);
-      }
-      viewerEntry.alerts = viewerAlerts;
+      viewerEntry.alerts = illegibleList.length > 0
+        ? [`✍️ Faint/Unclear Handwriting (verify): ${illegibleList.join(', ')}`]
+        : [];
     }
 
     if (isSecondaryMode && !isFollowUp) {
@@ -5312,11 +5031,7 @@ export {
   GROUP_REPLY_FOOTER,
   getViewerBaseUrl,
   extractSentenceMediaRefs,
-  normalizeIllegibleFields,
-  setDecisionsAttemptOverride,
-  callGeminiDecisions,
-  evaluateClinicalSafetyAndTriage,
-  applyClinicalTriageAndAnnotations
+  normalizeIllegibleFields
 };
 
 if (process.env.NODE_ENV !== 'test' && process.argv[1] && (process.argv[1].endsWith('index.js') || process.argv[1].endsWith('index'))) {

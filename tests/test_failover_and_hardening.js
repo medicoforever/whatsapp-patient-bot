@@ -28,10 +28,7 @@ import {
   formatJsonBlock,
   getViewerBaseUrl,
   extractSentenceMediaRefs,
-  normalizeIllegibleFields,
-  setDecisionsAttemptOverride,
-  evaluateClinicalSafetyAndTriage,
-  applyClinicalTriageAndAnnotations
+  normalizeIllegibleFields
 } from '../index.js';
 
 import {
@@ -452,88 +449,39 @@ assert.strictEqual(
 console.log('  ✅ PASS: Managed 5-service allowlist and rogue service blocker verified.');
 
 // ----------------------------------------------------
-// Test 14: Diverse Clinical Decisions Triage, Illegible Flag & Interactive Viewer
+// Test 14: Enhanced Illegible Handwriting, Citation Focus & Viewer Filtering
 // ----------------------------------------------------
-console.log('\nTest 14: Clinical Safety Triage (gemini-decision-1), Handwriting Flag & Clickable Viewer');
+console.log('\nTest 14: Illegible Handwriting Normalization, Sentence Hyperlinks & Focused Viewer');
 
-// 14.1 Illegible handwriting JSON flag formatting
-assert.deepStrictEqual(normalizeIllegibleFields(['BP 140/99', 'none', ' ', 'Date 26.11.26']), ['BP 140/99', 'Date 26.11.26']);
-const withIllegible = formatJsonBlock({ mrn: '2066293', age: '28', sex: 'F', study: 'MRI Brain', brief: 'Headache', illegible_fields: ['Date 26.11.26'] });
-assert.ok(withIllegible.includes('Faint/Unclear Handwriting (verify): Date 26.11.26'));
+// 14.1 Illegible handwriting JSON normalization (strings, objects, deduplication, clear filter)
+assert.deepStrictEqual(
+  normalizeIllegibleFields([
+    'BP 140/99 vs 140/80 [#2]',
+    'none',
+    ' ',
+    'bp 140/99 vs 140/80 [#2]',
+    { field: 'Se. Creatinine', alternatives: '1.2 vs 1.7', file: '3' },
+    'Legible'
+  ]),
+  ['BP 140/99 vs 140/80 [#2]', 'Se. Creatinine (1.2 vs 1.7) [#3]']
+);
+const withIllegible = formatJsonBlock({
+  mrn: '2066293',
+  age: '28',
+  sex: 'F',
+  study: 'MRI Brain',
+  brief: 'Headache',
+  illegible_fields: ['Date 26/11 vs 28/11 [#1]', 'Creatinine 1.2 vs 1.7 [#3]']
+});
+assert.ok(withIllegible.includes('Faint/Unclear Handwriting (verify): Date 26/11 vs 28/11 [#1], Creatinine 1.2 vs 1.7 [#3]'));
 const clearJson = formatJsonBlock({ mrn: '2066293', age: '28', sex: 'F', study: 'MRI Brain', brief: 'Headache', illegible_fields: [] });
 assert.strictEqual(clearJson.includes('Faint/Unclear Handwriting'), false);
 
-// 14.2 Text-only gemini-decision-1 safety & STAT triage alerts
-let capturedDecisionInput = null;
-setDecisionsAttemptOverride(async (_key, modelName, inputText) => {
-  assert.strictEqual(modelName, 'gemini-decision-1');
-  capturedDecisionInput = inputText;
-  return {
-    answers: {
-      main_modality: { type: 'choice', choice: 'mri', confidence: 0.99 },
-      sub_region: { type: 'choice', choice: 'abdomen_hepatobiliary_gi', confidence: 0.96 },
-      sub_sub_protocol: { type: 'choice', choice: 'mrcp_biliary_pancreatic', confidence: 0.94 },
-      critical_stat_alert: { type: 'noul', noul: 0.92, confidence: 0.92 },
-      contrast_renal_risk: { type: 'noul', noul: 0.88, confidence: 0.88 },
-      mri_implant_safety_needed: { type: 'noul', noul: 0.85, confidence: 0.85 },
-      fasting_prep_required: { type: 'noul', noul: 0.91, confidence: 0.91 },
-      hydration_bladder_prep_needed: { type: 'noul', noul: 0.12, confidence: 0.88 },
-      pregnancy_radiation_caution: { type: 'noul', noul: 0.10, confidence: 0.90 },
-      missing_laterality_or_site: { type: 'noul', noul: 0.86, confidence: 0.86 },
-      urgent_metabolic_or_coag_risk: { type: 'noul', noul: 0.20, confidence: 0.80 },
-      thyroid_or_tracer_prep_check: { type: 'noul', noul: 0.05, confidence: 0.95 },
-      pediatric_or_sedation_check: { type: 'noul', noul: 0.08, confidence: 0.92 },
-      clinical_urgency_tier: { type: 'choice', choice: 'stat_immediate', confidence: 0.92 }
-    }
-  };
-});
+// 14.2 Verify redundant gemini-decision-1 code is removed from runtime HTML/logic
+const botSrc = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
+assert.strictEqual(botSrc.includes('gemini-decision-1'), false, 'Redundant gemini-decision-1 references must be removed');
 
-try {
-  const triage = await evaluateClinicalSafetyAndTriage(
-    '*Clinical Profile: Acute cholangitis with midline biliary obstruction [#1]. MRI Contrast / MRCP requested [#2].*\n\n_{model used: gemini-3.5-flash-lite}_',
-    { study: 'MRI + MRCP' },
-    ['patient has limb weakness']
-  );
-  assert.strictEqual(typeof capturedDecisionInput, 'string', 'Decisions check must be strictly text-only');
-  assert.ok(triage.ok);
-  assert.strictEqual(triage.mainModality, 'mri');
-  assert.strictEqual(triage.subRegion, 'abdomen_hepatobiliary_gi');
-  assert.strictEqual(triage.subSubProtocol, 'mrcp_biliary_pancreatic');
-  assert.ok(triage.criticalAlert.includes('STAT / URGENT'));
-  assert.ok(triage.summaryLine.includes('MRI ➔ Abdomen / Hepatobiliary & GI ➔ MRCP / Biliary-Pancreatic'));
-  assert.strictEqual(triage.safetyAlerts.length, 4);
-  const annotated = applyClinicalTriageAndAnnotations(
-    '*Clinical Profile: Acute cholangitis [#1].*\n\n_{model used: gemini-3.5-flash-lite}_',
-    triage
-  );
-  assert.ok(annotated.startsWith('🚨 *STAT / URGENT TRIAGE:*'));
-  assert.ok(annotated.includes('_{model used: gemini-3.5-flash-lite | gemini-decision-1}_'));
-  assert.ok(annotated.includes('🧭 *Decision-1 Classification:* MRI ➔ Abdomen / Hepatobiliary & GI ➔ MRCP / Biliary-Pancreatic'));
-  assert.ok(annotated.includes('Contrast / Renal Check'));
-  assert.ok(annotated.includes('MRI Implant Check'));
-  assert.ok(annotated.includes('Fasting / Prep Check'));
-  assert.ok(annotated.includes('Laterality Check'));
-
-  // 14.3 Graceful failure fallback near model name
-  setDecisionsAttemptOverride(async () => {
-    throw new Error('HTTP 429 RESOURCE_EXHAUSTED');
-  });
-  const skipped = await evaluateClinicalSafetyAndTriage(
-    '*Clinical Profile: Routine headache follow-up.*\n\n_{model used: gemini-3-flash-preview}_',
-    { study: 'MRI Brain' }
-  );
-  assert.strictEqual(skipped.ok, false);
-  assert.strictEqual(skipped.skipped, true);
-  const annotatedSkip = applyClinicalTriageAndAnnotations(
-    '*Clinical Profile: Routine headache follow-up.*\n\n_{model used: gemini-3-flash-preview}_',
-    skipped
-  );
-  assert.ok(annotatedSkip.includes('_{model used: gemini-3-flash-preview | ⚠️ gemini-decision-1 not added}_'));
-} finally {
-  setDecisionsAttemptOverride(null);
-}
-
-// 14.4 Citation extraction (#3, #7) & interactive clickable sentence-to-image viewer + VIEWER_BASE_URL
+// 14.3 Citation extraction (#3, #7), clickable sentence hyperlinks -> ONLY cited images, and ?files=3,7 Render-egress saver
 assert.deepStrictEqual(extractSentenceMediaRefs('Post FESS repair in February 2026 [#3, #7].', 8), [3, 7]);
 assert.deepStrictEqual(extractSentenceMediaRefs('Acute symptoms noted (#3 , #7).', 8), [3, 7]);
 assert.deepStrictEqual(extractSentenceMediaRefs('Notes reviewed [#1], [#2].', 4), [1, 2]);
@@ -555,7 +503,7 @@ const fakeMedia = Array.from({ length: 8 }, (_, idx) => ({
 const vid = storeMediaForViewer(fakeMedia);
 const vEntry = mediaViewerStore.get(vid);
 vEntry.profileText = '*Clinical Profile: Status post FESS repair [#3, #7]. Uncited overview sentence. Follow-up CT planned (#6 , #8).*';
-vEntry.alerts = ['🚨 STAT / URGENT TRIAGE'];
+vEntry.alerts = ['✍️ Faint/Unclear Handwriting (verify): Se. Creatinine 1.2 vs 1.7 [#3]'];
 
 const viewerSrv = http.createServer(app);
 await new Promise(resolve => viewerSrv.listen(0, resolve));
@@ -568,16 +516,26 @@ try {
   assert.strictEqual(vResp.headers.get('referrer-policy'), 'no-referrer');
   const vHtml = await vResp.text();
   assert.ok(vHtml.includes('id="media-3"') && vHtml.includes('id="media-7"') && vHtml.includes('id="media-8"'));
-  assert.ok(vHtml.includes('onclick="jumpToMedia(3, event)"') && vHtml.includes('onclick="jumpToMedia(7, event)"'), 'Each cited badge (#3, #7) must jump to its own media index');
-  assert.ok(vHtml.includes('onclick="jumpToMedia(6, event)"') && vHtml.includes('onclick="jumpToMedia(8, event)"'), 'Parenthesized (#6 , #8) must also jump accurately');
-  assert.strictEqual(vHtml.includes('loading="lazy"'), false, 'Viewer images must not lazy-load so #7/#8 scroll targets remain exact');
-  assert.strictEqual(vHtml.includes('href="#media-'), false, 'Viewer must use button handlers rather than href hash jumps');
-  assert.ok(vHtml.includes('STAT / URGENT TRIAGE'));
+  assert.ok(vHtml.includes('href="?files=3,7"') && vHtml.includes('focusMedia([3,7], this, event)'), 'Sentence must hyperlink to isolate ONLY #3 and #7');
+  assert.ok(vHtml.includes('focusMedia([3], this, event)') && vHtml.includes('focusMedia([7], this, event)'), 'Each individual cited badge (#3, #7) must isolate itself');
+  assert.ok(vHtml.includes('focusMedia([6,8], this, event)'), 'Parenthesized (#6 , #8) must hyperlink to isolate ONLY #6 and #8');
+  assert.ok(vHtml.includes('Verify #3 ↗'), 'Handwriting alert must offer 1-click file isolation button');
+  assert.strictEqual(vHtml.includes('loading="lazy"'), false, 'Default viewer images must not lazy-load');
+  assert.strictEqual(vHtml.includes('href="#media-'), false, 'Viewer must not use broken href hash jumps');
+
+  // Focused ?files=3,7 view must isolate ONLY #3 and #7 and defer uncited images to save Render egress
+  const fResp = await fetch(`http://localhost:${vPort}/view/${vid}?files=3,7`);
+  assert.strictEqual(fResp.status, 200);
+  const fHtml = await fResp.text();
+  assert.ok(fHtml.includes('Showing ONLY cited media: #3, #7 (2 of 8)'));
+  assert.ok(fHtml.includes(`<img src="/media/${vid}/2"`), 'Cited image #3 (index 2) must load eagerly');
+  assert.ok(fHtml.includes(`<img src="/media/${vid}/6"`), 'Cited image #7 (index 6) must load eagerly');
+  assert.ok(fHtml.includes(`data-defer-src="/media/${vid}/0"`), 'Uncited image #1 (index 0) must defer src until Show All');
 } finally {
   viewerSrv.close();
   mediaViewerStore.clear();
 }
-console.log('  ✅ PASS: Clinical triage, fallback tag warning, illegible flag & clickable viewer verified.');
+console.log('  ✅ PASS: Handwriting normalization, clickable sentence isolation & egress-saving ?files filter verified.');
 
 console.log('\n--------------------------------------------------');
 console.log('Summary: All 14 Test Suites Passed Successfully!');
