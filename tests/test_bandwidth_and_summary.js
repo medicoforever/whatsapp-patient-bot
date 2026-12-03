@@ -130,9 +130,10 @@ await runAsyncTest('processMedia includes deterministic media summary and source
   // Verify Media Summary is present
   assert.ok(text.includes('📥 *Input Media:* 2 Images, 1 PDF'), 'Message must contain deterministic media summary');
 
-  // Verify Source Media viewer link exists in group
+  // Verify Source Media viewer link & interactive usage tip exist in group
   assert.ok(text.includes('/view/'), 'Message must contain /view/ link in group chat');
   assert.ok(text.includes('Source Media'), 'Message must contain Source Media link in group chat');
+  assert.ok(text.includes('Details') && text.includes('Visit site'), 'Message must include simple Source Media interactive tip after viewer/sender');
 });
 
 console.log('\n--------------------------------------------------');

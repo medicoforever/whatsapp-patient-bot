@@ -471,11 +471,13 @@ const withIllegible = formatJsonBlock({
   sex: 'F',
   study: 'MRI Brain',
   brief: 'Headache',
-  illegible_fields: ['Date 26/11 vs 28/11 [#1]', 'Creatinine 1.2 vs 1.7 [#3]']
+  illegible_fields: ['Unclear handwritten note line [#1]', 'Blurry photo region [#3]']
 });
-assert.ok(withIllegible.includes('Faint/Unclear Handwriting (verify): Date 26/11 vs 28/11 [#1], Creatinine 1.2 vs 1.7 [#3]'));
+assert.ok(withIllegible.includes('⚠️ *Needs Verification (Unclear Handwriting / Image Quality):*'));
+assert.ok(withIllegible.includes('• Unclear handwritten note line [#1]'));
+assert.ok(withIllegible.includes('• Blurry photo region [#3]'));
 const clearJson = formatJsonBlock({ mrn: '2066293', age: '28', sex: 'F', study: 'MRI Brain', brief: 'Headache', illegible_fields: [] });
-assert.strictEqual(clearJson.includes('Faint/Unclear Handwriting'), false);
+assert.strictEqual(clearJson.includes('Needs Verification'), false);
 
 // 14.2 Verify redundant gemini-decision-1 code is removed from runtime HTML/logic
 const botSrc = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');

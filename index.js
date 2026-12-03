@@ -112,9 +112,11 @@ const CONFIG = {
 **MODE 1: CLINICAL PROFILE GENERATION**
 When provided with medical files (images, PDFs, audio recordings, or video files) and/or text context, you extract and analyze all content to create a concise and comprehensive "Clinical Profile".
 
-IMPORTANT INSTRUCTION - HANDWRITING & CLINICAL CROSS-CHECKING:
-- When handwritten text is faint, cursive, overwritten, or unclear, carefully cross-check against printed headers, patient context, vitals, renal labs (Creatinine/eGFR), drug names/doses, laterality (Right/Left/Bilateral), dates, and other pages in the batch to decipher the best clinical reading.
-- NEVER invent or guess high-risk numbers (Creatinine/eGFR, drug doses, BP, MRN, dates) silently when smudged/ambiguous: provide your best context-supported reading AND log the exact ambiguity + alternatives + file number in "illegible_fields" inside <<JSON>>.
+IMPORTANT INSTRUCTION - 100% RELIABILITY & UNCLEAR SOURCE NOTIFICATION:
+- Treat clearly photographed printed/typed text as reliable unless the photo or scan itself is blurry, low-resolution, glared, cropped, or poorly lit.
+- Treat handwritten text anywhere in any file cautiously: cursive, faint, cramped, or overwritten handwriting frequently causes misreads EVEN when the image photo itself is sharp and clear.
+- Carefully cross-check any unclear handwriting or degraded-quality region against the overall context of all provided files to derive the best reading, but NEVER pass an uncertain reading silently.
+- Any handwritten word, number, phrase, or clinical detail that is faint, messy, overwritten, or not 100% certain — as well as any blurry or poor-quality image region (even for printed text) — MUST be reported in "illegible_fields" inside <<JSON>> with why it is uncertain / possible alternative readings and its [#N] file number (when >1 file). That way, every unflagged detail in the Clinical Profile can be trusted 100%, while flagged items can be verified in seconds.
 
 FOR AUDIO FILES: Transcribe the audio content carefully and extract all relevant medical information mentioned.
 
@@ -153,7 +155,7 @@ Return ONLY the single formatted paragraph described above.
 
 IMPORTANT ADDITIONAL OUTPUT:
 After the Clinical Profile paragraph, you MUST output a second line (separated by a blank line) in EXACTLY this format:
-<<JSON>>{"mrn":"<Registration Number/MRN or Not mentioned>","age":"<age or unknown>","sex":"<M/F/unknown>","study":"<imaging study indicated or Not mentioned>","brief":"<very concise reason for scan using abbreviations like H/o, C/o, K/c/o, etc., mentioning duration of symptoms>","illegible_fields":["<ambiguous handwritten date/lab/drug/vital with likely alternative reading & [#N] file tag if >1 file, e.g. 'Creatinine 1.2 vs 1.7 [#3]', or [] if all text is clear>"]}<<JSON>>
+<<JSON>>{"mrn":"<Registration Number/MRN or Not mentioned>","age":"<age or unknown>","sex":"<M/F/unknown>","study":"<imaging study indicated or Not mentioned>","brief":"<very concise reason for scan using abbreviations like H/o, C/o, K/c/o, etc., mentioning duration of symptoms>","illegible_fields":["<any uncertain handwritten item OR blurry/unclear image region anywhere with possible alternatives & [#N] file tag if >1 file, or [] if all content is 100% clear>"]}<<JSON>>
 
 Rules for the JSON line:
 - mrn: Extract the patient's Medical Record Number (MRN), Registration Number, ID, UID, or IP/OP number from the content. If not found, use "Not mentioned".
@@ -161,7 +163,7 @@ Rules for the JSON line:
 - sex: Extract patient sex/gender from the content. Use "M" for male, "F" for female. If not found, use "unknown".
 - study: The imaging study that is currently indicated/requested (e.g., "CT Thorax", "MRI Brain", "USG Abdomen"). If not obvious from the content, use "Not mentioned".
 - brief: A very short clinical summary using medical abbreviations. Example: "H/o fever and cough for 4 days, SOB for 2 days, K/c/o ILD, Now scan done to r/o infective exacerbation" or "C/o Giddiness for 15 days, slurred speech for 5 days, Right upper limb weakness for 2 days, K/c/o HTN/DM, Now scan done to r/o cerebellar infarct"
-- illegible_fields: JSON array of concise verification items for ANY handwritten date, vital, lab (Creatinine/eGFR/INR/Hb), drug/dose, laterality, or clinical term that is faint, overwritten, blurry, or ambiguous. When multi-file input is given, include the likely alternatives and [#N] source tag (e.g. ["BP 140/99 vs 140/80 [#2]", "Date 26/11 vs 28/11 [#1]", "Drug illegible after 'Tab.' [#2]"]). Return [] if everything is printed or clearly legible.
+- illegible_fields: JSON array flagging EVERY part of ANY file where reading certainty is below 100% — whether due to unclear/messy/faint/overwritten handwriting anywhere (even on a sharp photo) OR poor/blurry/cropped image quality (even on printed text). State the affected term/section cleanly, brief alternatives or reason (e.g. "unclear handwriting", "blurry photo"), and the [#N] file number if >1 file is present. Return [] ONLY when all provided content is clearly legible and unambiguous.
 
 
 **MODE 2: FOLLOW-UP INTERACTION**
@@ -2485,7 +2487,7 @@ function formatJsonBlock(jsonData) {
   const illegible = normalizeIllegibleFields(jsonData.illegible_fields);
   let block = `\n\n📋 *Quick Reference:*\n• MRN/Reg No: ${mrn}\n• Age: ${age}\n• Sex: ${sex}\n• Study: ${study}\n• Brief: ${brief}`;
   if (illegible.length > 0) {
-    block += `\n• ✍️ Faint/Unclear Handwriting (verify): ${illegible.join(', ')}`;
+    block += `\n\n⚠️ *Needs Verification (Unclear Handwriting / Image Quality):*\n${illegible.map(item => `• ${item}`).join('\n')}`;
   }
   return block;
 }
@@ -2527,6 +2529,8 @@ https://medicoforever.github.io/Radiology-dictation-/
 
 📚 *MRI protocol books*
 https://notebooklm.google.com/notebook/467e8684-c512-488f-b1f7-3a450e344cd5`;
+
+const SOURCE_MEDIA_HELP_NOTE = `\n💡 _Tap the *Source Media* link above for the interactive Clinical Profile (tap any sentence to view only its cited source image & verify handwriting). If a browser warning appears, tap *Details* ➔ *Visit site*._`;
 // ======================================================================
 
 async function loadBaileys() {
@@ -4687,9 +4691,7 @@ Today's current date is ${currentDate}. Please pay extremely close attention to 
       viewerEntry.profileText = rawPrimaryBody.replace(/\n*_\{model used:[^}]+\}_/gi, '').trim();
       viewerEntry.study = jsonData?.study || '';
       const illegibleList = normalizeIllegibleFields(jsonData?.illegible_fields);
-      viewerEntry.alerts = illegibleList.length > 0
-        ? [`✍️ Faint/Unclear Handwriting (verify): ${illegibleList.join(', ')}`]
-        : [];
+      viewerEntry.alerts = illegibleList.map(item => `⚠️ Verify unclear source/handwriting: ${item}`);
     }
 
     if (isSecondaryMode && !isFollowUp) {
@@ -4710,6 +4712,9 @@ Today's current date is ${currentDate}. Please pay extremely close attention to 
         if (senderContact.mentionId && !step1Mentions.includes(senderContact.mentionId)) {
           step1Mentions.push(senderContact.mentionId);
         }
+      }
+      if (viewerUrl) {
+        step1Text += SOURCE_MEDIA_HELP_NOTE;
       }
       // Add footer to groups only to avoid DM spam filters
       if (destinationChatId.endsWith('@g.us')) {
@@ -4747,6 +4752,9 @@ ${primaryResponseText}
         if (senderContact.mentionId && !step2Mentions.includes(senderContact.mentionId)) {
           step2Mentions.push(senderContact.mentionId);
         }
+      }
+      if (viewerUrl && destinationChatId.endsWith('@g.us')) {
+        finalSecondaryText += SOURCE_MEDIA_HELP_NOTE;
       }
       // Add footer to all chats
 finalSecondaryText += GROUP_REPLY_FOOTER;
@@ -4834,6 +4842,10 @@ finalSecondaryText += GROUP_REPLY_FOOTER;
       if (senderContact.mentionId && !finalMentions.includes(senderContact.mentionId)) {
         finalMentions.push(senderContact.mentionId);
       }
+    }
+
+    if (viewerUrl && destinationChatId.endsWith('@g.us')) {
+      finalResponseText += SOURCE_MEDIA_HELP_NOTE;
     }
 
     // 💬 Append footer to all group chats (SKIP for DMs to bypass spam filters)
