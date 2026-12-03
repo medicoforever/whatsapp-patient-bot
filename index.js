@@ -1526,6 +1526,42 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function extractSentenceMediaRefs(sentence, mediaCount) {
+  const refs = [];
+  if (!sentence || mediaCount <= 0) return refs;
+  const addIdx = (n) => {
+    const idx = parseInt(n, 10);
+    if (idx >= 1 && idx <= mediaCount && !refs.includes(idx)) {
+      refs.push(idx);
+    }
+  };
+  const groupRegex = /[\[(]([^\]\)\n]*#\d+[^\]\)\n]*)[\])]/g;
+  let gm;
+  while ((gm = groupRegex.exec(sentence)) !== null) {
+    const inside = gm[1];
+    const rangeRegex = /#?(\d+)\s*[-–]\s*#?(\d+)/g;
+    let rm;
+    while ((rm = rangeRegex.exec(inside)) !== null) {
+      const start = parseInt(rm[1], 10);
+      const end = parseInt(rm[2], 10);
+      if (start >= 1 && end >= start && end - start <= 20) {
+        for (let k = start; k <= end; k++) addIdx(k);
+      }
+    }
+    const numRegex = /#(\d+)/g;
+    let nm;
+    while ((nm = numRegex.exec(inside)) !== null) {
+      addIdx(nm[1]);
+    }
+  }
+  const looseRegex = /(?:^|[\s,;:/])#(\d+)(?=$|[\s.,;:/)\]])/g;
+  let lm;
+  while ((lm = looseRegex.exec(sentence)) !== null) {
+    addIdx(lm[1]);
+  }
+  return refs;
+}
+
 function renderInteractiveProfileHtml(entry) {
   const rawProfile = String(entry?.profileText || '').trim();
   if (!rawProfile && (!Array.isArray(entry?.alerts) || entry.alerts.length === 0)) {
@@ -1534,37 +1570,36 @@ function renderInteractiveProfileHtml(entry) {
   const mediaCount = Array.isArray(entry?.media) ? entry.media.length : 0;
   const cleanText = rawProfile.replace(/^\*/, '').replace(/\*$/, '').trim();
   const sentences = cleanText
-    .split(/(?<=[.!?])\s+(?=[A-Z0-9\[])/)
+    .split(/(?<=[.!?])\s+(?=[A-Z0-9\[(])/)
     .map(s => s.trim())
     .filter(Boolean);
 
   const sentenceChips = sentences.map((sent) => {
-    const refs = [];
-    const re = /\[#?(\d+)\]/g;
-    let m;
-    while ((m = re.exec(sent)) !== null) {
-      const idx = parseInt(m[1], 10);
-      if (idx >= 1 && idx <= mediaCount && !refs.includes(idx)) {
-        refs.push(idx);
-      }
+    const refs = extractSentenceMediaRefs(sent, mediaCount);
+    const effectiveRefs = refs.length > 0 ? refs : (mediaCount === 1 ? [1] : []);
+    if (effectiveRefs.length > 0) {
+      const badgesHtml = effectiveRefs
+        .map(r => `<button type="button" class="claim-badge" data-target="${r}" onclick="jumpToMedia(${r}, event)">View #${r} ↗</button>`)
+        .join('');
+      return `<span class="claim-item"><span class="claim-link" onclick="jumpToMedia(${effectiveRefs[0]}, event)">${escapeHtml(sent)}</span> ${badgesHtml}</span>`;
     }
-    const targetIdx = refs.length > 0 ? refs[0] : (mediaCount > 0 ? 1 : 0);
-    if (targetIdx >= 1) {
-      const badgeLabel = refs.length > 0 ? refs.map(r => `#${r}`).join(', ') : `#1`;
-      return `<a href="#media-${targetIdx}" class="claim-link" onclick="jumpToMedia(${targetIdx}, event)">${escapeHtml(sent)} <span class="claim-badge">View ${badgeLabel} ↗</span></a>`;
-    }
-    return `<span class="claim-link">${escapeHtml(sent)}</span>`;
+    return `<span class="claim-item"><span>${escapeHtml(sent)}</span></span>`;
   }).join(' ');
 
   const alertsHtml = (Array.isArray(entry?.alerts) && entry.alerts.length > 0)
     ? `<div class="alerts-box">${entry.alerts.map(a => `<div class="alert-item">${escapeHtml(a)}</div>`).join('')}</div>`
     : '';
 
+  const filterBarHtml = mediaCount > 1
+    ? `<div class="jump-bar"><button type="button" class="jump-pill active" onclick="filterMedia(0, this)">All (${mediaCount})</button>${Array.from({ length: mediaCount }, (_, idx) => `<button type="button" class="jump-pill" onclick="jumpToMedia(${idx + 1}, event)">#${idx + 1}</button>`).join('')}</div>`
+    : '';
+
   return `
-    <div class="profile-card">
-      <div class="profile-title">🩺 Clinical Profile — tap any sentence to jump to source image</div>
+    <div class="profile-card" id="profileTop">
+      <div class="profile-title">🩺 Clinical Profile — tap any cited badge (#N) to jump straight to that image</div>
       ${alertsHtml}
       <div class="profile-sentences">${sentenceChips}</div>
+      ${filterBarHtml}
     </div>`;
 }
 
@@ -1652,7 +1687,7 @@ app.get('/view/:viewerId', (req, res) => {
         <div class="media-item" id="${cardId}">
             <div class="media-index">#${index + 1} — Image</div>
             ${caption}${fileName}
-            <img src="/media/${viewerId}/${index}" alt="Source Image ${index + 1}" loading="lazy" onclick="openFullscreen(this)">
+            <img src="/media/${viewerId}/${index}" alt="Source Image ${index + 1}" onclick="openFullscreen(this)">
         </div>`;
     } else if (m.type === 'pdf') {
       mediaHtml += `
@@ -1717,25 +1752,34 @@ app.get('/view/:viewerId', (req, res) => {
             .profile-title { font-size: 13px; font-weight: 700; color: #25D366; margin-bottom: 10px; }
             .alerts-box { margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
             .alert-item { background: rgba(233, 69, 96, 0.16); border-left: 3px solid #e94560; padding: 6px 10px; border-radius: 6px; font-size: 13px; color: #ffd7df; }
-            .profile-sentences { line-height: 1.65; font-size: 14px; }
+            .profile-sentences { line-height: 1.75; font-size: 14px; }
+            .claim-item { margin-right: 4px; }
             .claim-link {
                 color: #eaeaea;
-                text-decoration: none;
-                border-bottom: 1px dashed rgba(37, 211, 102, 0.55);
+                border-bottom: 1px dashed rgba(37, 211, 102, 0.45);
                 padding: 1px 2px;
                 border-radius: 4px;
+                cursor: pointer;
                 transition: background 0.15s;
             }
             .claim-link:hover { background: rgba(37, 211, 102, 0.15); }
             .claim-badge {
                 display: inline-block;
+                border: 1px solid rgba(37, 211, 102, 0.45);
                 font-size: 11px;
+                font-weight: 600;
                 color: #25D366;
-                background: rgba(37, 211, 102, 0.12);
-                padding: 0 5px;
-                border-radius: 4px;
-                margin-left: 2px;
+                background: rgba(37, 211, 102, 0.14);
+                padding: 1px 7px;
+                border-radius: 999px;
+                margin: 0 3px;
+                cursor: pointer;
             }
+            .claim-badge:hover { background: rgba(37, 211, 102, 0.28); }
+            .jump-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px solid #2a3a5e; }
+            .jump-pill { border: 1px solid #35476e; background: #0f172a; color: #cbd5e1; padding: 3px 9px; border-radius: 999px; font-size: 11px; cursor: pointer; }
+            .jump-pill.active, .jump-pill:hover { border-color: #25D366; color: #25D366; }
+            .top-fab { position: fixed; right: 14px; bottom: 16px; background: #25D366; color: #000; border: none; border-radius: 999px; padding: 8px 14px; font-weight: 700; font-size: 12px; cursor: pointer; z-index: 900; box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
             .media-grid {
                 display: grid;
                 grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
@@ -1838,16 +1882,28 @@ app.get('/view/:viewerId', (req, res) => {
         <div class="fullscreen-overlay" id="fsOverlay" onclick="closeFullscreen()">
             <img id="fsImage" src="" alt="Fullscreen">
         </div>
+        <button type="button" class="top-fab" onclick="window.scrollTo({ top: 0, behavior: 'smooth' })">↑ Profile</button>
 
         <script>
+            function filterMedia(idx, btn) {
+                document.querySelectorAll('.media-item').forEach(node => {
+                    node.style.display = (!idx || node.id === ('media-' + idx)) ? '' : 'none';
+                });
+                document.querySelectorAll('.jump-pill').forEach(p => p.classList.remove('active'));
+                if (btn) btn.classList.add('active');
+            }
             function jumpToMedia(idx, ev) {
-                if (ev) ev.preventDefault();
+                if (ev) {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                }
+                document.querySelectorAll('.media-item').forEach(node => { node.style.display = ''; });
                 const el = document.getElementById('media-' + idx);
                 if (!el) return;
                 document.querySelectorAll('.media-item.highlight-target').forEach(node => node.classList.remove('highlight-target'));
                 el.classList.add('highlight-target');
-                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                setTimeout(() => el.classList.remove('highlight-target'), 2500);
+                el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                setTimeout(() => el.classList.remove('highlight-target'), 3000);
             }
             function openFullscreen(img) {
                 const overlay = document.getElementById('fsOverlay');
@@ -4185,35 +4241,70 @@ function setDecisionsAttemptOverride(fn) {
 const CLINICAL_TRIAGE_QUESTIONS = {
   critical_stat_alert: {
     type: 'noul',
-    instructions: 'Does the clinical text describe an immediately life-threatening or STAT emergency condition (acute intracranial bleed, EDH, SDH, SAH, midline shift, herniation, acute stroke/infarct, venous sinus thrombosis, hydrocephalus, spinal cord compression/cauda equina, aortic dissection, pulmonary embolism, pneumothorax, haemothorax, airway compromise, sepsis/shock, or GCS <= 12 / unconsciousness)?'
+    instructions: 'Does this clinical summary mention an acute critical/life-threatening emergency or Neuro ICU / acute bleed / stroke / trauma finding (e.g., acute bleed, EDH, SDH, SAH, contusion, midline shift, herniation, acute stroke, pneumothorax, haemothorax, cord compression, ICU admission, or GCS <= 14)?',
+    criteria: {
+      true_description: 'Active acute bleed, brain contusion, SAH, EDH, SDH, midline shift, acute stroke, pneumothorax, Neuro ICU care, or depressed GCS.',
+      false_description: 'Stable chronic/outpatient complaint with no acute emergency or ICU pathology.'
+    }
   },
   contrast_renal_risk: {
     type: 'noul',
-    instructions: 'Is an intravenous contrast imaging study (e.g. CECT, MRI Contrast, CTA, Angiogram, Gd) requested or planned, OR is renal impairment/CKD mentioned, WITHOUT a clearly documented normal recent Serum Creatinine or eGFR value in the text?'
+    instructions: 'Is an intravenous contrast imaging study (CECT, with contrast, Gd, CTA, Angiogram) requested/mentioned OR renal disease/cyst/AKI/CKD mentioned WITHOUT a numeric Serum Creatinine or eGFR lab value documented?',
+    criteria: {
+      true_description: 'Requests or mentions IV contrast (e.g. with contrast, CECT, CTA) or kidney pathology AND no numeric creatinine/eGFR value is present.',
+      false_description: 'No contrast/renal mention, OR a numeric creatinine/eGFR value is already documented.'
+    }
   },
   mri_implant_safety_needed: {
     type: 'noul',
-    instructions: 'Is an MRI scan requested or planned while the text mentions a pacemaker, metallic implant, stent, prosthesis, aneurysm clip, shrapnel, post-surgical hardware, or cardiac device without explicit MRI-safety clearance?'
+    instructions: 'Is MRI requested/planned while the text mentions a pacemaker, metallic implant, stent, prosthesis, aneurysm clip, shrapnel, or post-op metallic hardware without MRI clearance?',
+    criteria: {
+      true_description: 'MRI scan planned alongside any metallic/electronic implant, clip, stent, prosthesis, or post-op hardware without safety clearance.',
+      false_description: 'No MRI planned or no implant/hardware risk mentioned.'
+    }
   },
   pregnancy_radiation_caution: {
     type: 'noul',
-    instructions: 'Does the clinical text mention confirmed or suspected pregnancy while a CT scan, X-ray, or fluoroscopy ionizing radiation study is requested?'
+    instructions: 'Does the clinical text mention confirmed or suspected pregnancy while a CT scan, X-ray, or fluoroscopy ionizing radiation study is requested?',
+    criteria: {
+      true_description: 'Confirmed or suspected pregnancy with ionizing CT/X-ray/fluoroscopy requested.',
+      false_description: 'No pregnancy mentioned or non-ionizing MRI/USG.'
+    }
   },
   missing_laterality_or_site: {
     type: 'noul',
-    instructions: 'Does the text describe unilateral focal symptoms (e.g. limb weakness, pain, swelling, palsy, eye/ear issue, focal trauma) or a paired-organ/extremity scan request where left/right/bilateral laterality is completely missing or ambiguous?'
+    instructions: 'Does the text describe unilateral focal symptoms (limb weakness, pain, swelling, palsy, eye/ear issue, focal trauma) or a paired-organ/extremity scan where Left vs Right vs Bilateral laterality is missing?',
+    criteria: {
+      true_description: 'Focal extremity/paired-organ issue or request without explicit Left, Right, or Bilateral side.',
+      false_description: 'Laterality is clearly specified, or non-lateralized midline/systemic presentation.'
+    }
   },
   urgent_metabolic_or_coag_risk: {
     type: 'noul',
-    instructions: 'Does the text document an acute high-risk metabolic or bleeding hazard such as severe hyperglycemia (GRBS/glucose > 250 mg/dl), hypoglycemia (< 70 mg/dl), contrast allergy, active anticoagulation/antiplatelet therapy (warfarin/DOAC/clopidogrel) in trauma/bleeding, or severe thrombocytopenia/coagulopathy?'
+    instructions: 'Does the text document an acute high-risk metabolic or bleeding hazard (GRBS/glucose > 250 or < 70 mg/dl, contrast allergy, active anticoagulant/antiplatelet with bleed/trauma, or coagulopathy/thrombocytopenia)?',
+    criteria: {
+      true_description: 'Severe hyperglycemia (>250), hypoglycemia (<70), active bleed on blood thinners, contrast allergy, or coagulopathy.',
+      false_description: 'No severe metabolic, allergy, or anticoagulation hazard mentioned.'
+    }
   },
   clinical_urgency_tier: {
     type: 'choice',
-    instructions: 'What is the overall clinical urgency tier for radiology scheduling?',
+    instructions: 'Clinical urgency tier for radiology workflow:',
     criteria: {
-      stat_immediate: 'Immediately life- or limb-threatening emergency requiring urgent review.',
-      urgent_same_day: 'Acute inpatient, post-op, ER, or worsening deficit needing prompt same-day attention.',
-      routine_standard: 'Stable outpatient, follow-up, or chronic complaint.'
+      stat_immediate: 'Critical hemorrhage, herniation, ICU patient, acute trauma, or acute emergency.',
+      urgent_same_day: 'Acute ER presentation, inpatient, or acute worsening symptoms.',
+      routine_standard: 'Chronic stable outpatient complaint or routine follow-up.'
+    }
+  },
+  clinical_domain: {
+    type: 'choice',
+    instructions: 'Primary radiology/clinical anatomical domain:',
+    criteria: {
+      neuro_head_spine: 'Brain, head trauma, stroke, neuro, spine, neck, ENT, orbit.',
+      chest_cardiopulmonary: 'Lungs, chest, heart, mediastinum, pleura, thoracic.',
+      abdomen_pelvis: 'Abdomen, liver, kidney, ureter, GI, pelvis, urology.',
+      msk_ortho: 'Bones, joints, limbs, fracture, knee, soft tissue.',
+      general_other: 'Multi-system or non-localized.'
     }
   }
 };
@@ -4296,41 +4387,57 @@ async function evaluateClinicalSafetyAndTriage(profileText, jsonData = null, ori
     const res = await callGeminiDecisions(triageInput, CLINICAL_TRIAGE_QUESTIONS);
     const ans = res?.answers || {};
 
-    const isYes = (key, threshold = 0.80) =>
+    const isYes = (key, threshold = 0.72) =>
       ans[key]?.type === 'noul' && Number(ans[key].noul) >= threshold;
 
+    const domainLabels = {
+      neuro_head_spine: 'Neuro / Head & Spine',
+      chest_cardiopulmonary: 'Chest / Vascular',
+      abdomen_pelvis: 'Abdomen / Pelvis',
+      msk_ortho: 'Ortho / MSK',
+      general_other: 'General / Multi-system'
+    };
+    const urgencyLabels = {
+      stat_immediate: '🚨 STAT / Immediate',
+      urgent_same_day: '⚡ Urgent / Same-Day',
+      routine_standard: '🟢 Routine'
+    };
+
+    const urgencyChoice = ans.clinical_urgency_tier?.type === 'choice' ? ans.clinical_urgency_tier.choice : 'routine_standard';
+    const domainChoice = ans.clinical_domain?.type === 'choice' ? ans.clinical_domain.choice : 'general_other';
+    const isStatImmediate = isYes('critical_stat_alert', 0.72) || (urgencyChoice === 'stat_immediate' && Number(ans.clinical_urgency_tier?.confidence || 0) >= 0.55);
+
     let criticalAlert = null;
-    if (isYes('critical_stat_alert', 0.80)) {
+    if (isStatImmediate) {
       criticalAlert = '🚨 *STAT / URGENT TRIAGE:* High-risk acute/emergency finding detected — prioritize review.';
-    } else if (
-      ans.clinical_urgency_tier?.type === 'choice' &&
-      ans.clinical_urgency_tier.choice === 'stat_immediate' &&
-      Number(ans.clinical_urgency_tier.confidence) >= 0.78
-    ) {
-      criticalAlert = '🚨 *STAT / URGENT TRIAGE:* Immediate clinical/radiology attention indicated.';
     }
 
     const safetyAlerts = [];
-    if (isYes('contrast_renal_risk', 0.78)) {
-      safetyAlerts.push('⚠️ *Contrast / Renal Check:* Contrast study or renal history noted without documented eGFR / Serum Creatinine.');
+    if (isYes('contrast_renal_risk', 0.72)) {
+      safetyAlerts.push('⚠️ *Contrast / Renal Check:* Contrast study or renal finding noted without documented eGFR / Serum Creatinine.');
     }
-    if (isYes('mri_implant_safety_needed', 0.80)) {
+    if (isYes('mri_implant_safety_needed', 0.75)) {
       safetyAlerts.push('🧲 *MRI Implant Check:* Confirm pacemaker, metallic implant, or post-op hardware MRI safety clearance.');
     }
-    if (isYes('pregnancy_radiation_caution', 0.82)) {
+    if (isYes('pregnancy_radiation_caution', 0.75)) {
       safetyAlerts.push('☢️ *Pregnancy / Radiation Check:* Confirm pregnancy risk-benefit before ionizing CT/X-ray.');
     }
-    if (isYes('missing_laterality_or_site', 0.82)) {
+    if (isYes('missing_laterality_or_site', 0.78)) {
       safetyAlerts.push('↔️ *Laterality Check:* Focal sign/study mentioned without explicit Left/Right/Bilateral side.');
     }
-    if (isYes('urgent_metabolic_or_coag_risk', 0.82)) {
+    if (isYes('urgent_metabolic_or_coag_risk', 0.75)) {
       safetyAlerts.push('🩸 *Metabolic / Bleeding Risk:* High-risk glucose, anticoagulant, allergy, or unstable vitals noted.');
     }
+
+    const effectiveTier = isStatImmediate ? 'stat_immediate' : urgencyChoice;
+    const summaryLine = `🧭 *Decision-1 Triage:* ${urgencyLabels[effectiveTier] || urgencyLabels.routine_standard} • ${domainLabels[domainChoice] || domainLabels.general_other}${safetyAlerts.length === 0 ? ' | ✅ No contrast/implant/metabolic hazards' : ''}`;
 
     return {
       ok: true,
       skipped: false,
-      urgencyTier: ans.clinical_urgency_tier?.choice || 'routine_standard',
+      urgencyTier: effectiveTier,
+      domain: domainChoice,
+      summaryLine,
       criticalAlert,
       safetyAlerts
     };
@@ -4340,6 +4447,7 @@ async function evaluateClinicalSafetyAndTriage(profileText, jsonData = null, ori
       ok: false,
       skipped: true,
       reason: err.message || 'unavailable',
+      summaryLine: null,
       criticalAlert: null,
       safetyAlerts: []
     };
@@ -4366,8 +4474,15 @@ function applyClinicalTriageAndAnnotations(profileText, triageResult) {
   if (triageResult?.criticalAlert) {
     out = `${triageResult.criticalAlert}\n\n${out}`;
   }
+  const footerBlocks = [];
+  if (triageResult?.summaryLine) {
+    footerBlocks.push(triageResult.summaryLine);
+  }
   if (Array.isArray(triageResult?.safetyAlerts) && triageResult.safetyAlerts.length > 0) {
-    out += `\n\n${triageResult.safetyAlerts.join('\n')}`;
+    footerBlocks.push(...triageResult.safetyAlerts);
+  }
+  if (footerBlocks.length > 0) {
+    out += `\n\n${footerBlocks.join('\n')}`;
   }
   return out;
 }
@@ -4691,6 +4806,7 @@ Today's current date is ${currentDate}. Please pay extremely close attention to 
       viewerEntry.study = jsonData?.study || '';
       const viewerAlerts = [
         ...(triageResult?.criticalAlert ? [triageResult.criticalAlert.replace(/\*/g, '')] : []),
+        ...(triageResult?.summaryLine ? [triageResult.summaryLine.replace(/\*/g, '')] : []),
         ...(triageResult?.safetyAlerts || []).map(a => a.replace(/\*/g, ''))
       ];
       const illegibleList = normalizeIllegibleFields(jsonData?.illegible_fields);
@@ -5038,6 +5154,7 @@ export {
   isAuthorizedRenderInstance,
   GROUP_REPLY_FOOTER,
   getViewerBaseUrl,
+  extractSentenceMediaRefs,
   normalizeIllegibleFields,
   setDecisionsAttemptOverride,
   callGeminiDecisions,

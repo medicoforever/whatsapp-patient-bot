@@ -27,6 +27,7 @@ import {
   isAuthorizedRenderInstance,
   formatJsonBlock,
   getViewerBaseUrl,
+  extractSentenceMediaRefs,
   normalizeIllegibleFields,
   setDecisionsAttemptOverride,
   evaluateClinicalSafetyAndTriage,
@@ -475,7 +476,8 @@ setDecisionsAttemptOverride(async (_key, modelName, inputText) => {
       pregnancy_radiation_caution: { type: 'noul', noul: 0.10, confidence: 0.90 },
       missing_laterality_or_site: { type: 'noul', noul: 0.86, confidence: 0.86 },
       urgent_metabolic_or_coag_risk: { type: 'noul', noul: 0.20, confidence: 0.80 },
-      clinical_urgency_tier: { type: 'choice', choice: 'stat_immediate', confidence: 0.92 }
+      clinical_urgency_tier: { type: 'choice', choice: 'stat_immediate', confidence: 0.92 },
+      clinical_domain: { type: 'choice', choice: 'neuro_head_spine', confidence: 0.98 }
     }
   };
 });
@@ -489,6 +491,7 @@ try {
   assert.strictEqual(typeof capturedDecisionInput, 'string', 'Decisions check must be strictly text-only');
   assert.ok(triage.ok);
   assert.ok(triage.criticalAlert.includes('STAT / URGENT'));
+  assert.ok(triage.summaryLine.includes('Decision-1 Triage') && triage.summaryLine.includes('Neuro / Head & Spine'));
   assert.strictEqual(triage.safetyAlerts.length, 3);
   const annotated = applyClinicalTriageAndAnnotations(
     '*Clinical Profile: Acute subdural hematoma [#1].*\n\n_{model used: gemini-3.5-flash-lite}_',
@@ -496,6 +499,7 @@ try {
   );
   assert.ok(annotated.startsWith('🚨 *STAT / URGENT TRIAGE:*'));
   assert.ok(annotated.includes('_{model used: gemini-3.5-flash-lite | gemini-decision-1}_'));
+  assert.ok(annotated.includes('🧭 *Decision-1 Triage:*'));
   assert.ok(annotated.includes('Contrast / Renal Check'));
   assert.ok(annotated.includes('MRI Implant Check'));
   assert.ok(annotated.includes('Laterality Check'));
@@ -519,7 +523,12 @@ try {
   setDecisionsAttemptOverride(null);
 }
 
-// 14.4 Interactive clickable sentence-to-image viewer + security headers + VIEWER_BASE_URL
+// 14.4 Citation extraction (#3, #7) & interactive clickable sentence-to-image viewer + VIEWER_BASE_URL
+assert.deepStrictEqual(extractSentenceMediaRefs('Post FESS repair in February 2026 [#3, #7].', 8), [3, 7]);
+assert.deepStrictEqual(extractSentenceMediaRefs('Acute symptoms noted (#3 , #7).', 8), [3, 7]);
+assert.deepStrictEqual(extractSentenceMediaRefs('Notes reviewed [#1], [#2].', 4), [1, 2]);
+assert.deepStrictEqual(extractSentenceMediaRefs('No citation on this line.', 8), []);
+
 const origViewerBase = process.env.VIEWER_BASE_URL;
 process.env.VIEWER_BASE_URL = 'https://viewer.example.com/';
 assert.strictEqual(getViewerBaseUrl(), 'https://viewer.example.com');
@@ -527,12 +536,15 @@ if (origViewerBase === undefined) delete process.env.VIEWER_BASE_URL;
 else process.env.VIEWER_BASE_URL = origViewerBase;
 
 mediaViewerStore.clear();
-const vid = storeMediaForViewer([
-  { type: 'image', data: Buffer.from('imgA').toString('base64'), mimeType: 'image/jpeg', caption: 'Page 1' },
-  { type: 'image', data: Buffer.from('imgB').toString('base64'), mimeType: 'image/jpeg', caption: 'Page 2' }
-]);
+const fakeMedia = Array.from({ length: 8 }, (_, idx) => ({
+  type: 'image',
+  data: Buffer.from(`img_${idx + 1}`).toString('base64'),
+  mimeType: 'image/jpeg',
+  caption: `Page ${idx + 1}`
+}));
+const vid = storeMediaForViewer(fakeMedia);
 const vEntry = mediaViewerStore.get(vid);
-vEntry.profileText = '*Clinical Profile: Acute EDH on outside CT [#1]. Post-op MRI Brain ordered [#2].*';
+vEntry.profileText = '*Clinical Profile: Status post FESS repair [#3, #7]. Uncited overview sentence. Follow-up CT planned (#6 , #8).*';
 vEntry.alerts = ['🚨 STAT / URGENT TRIAGE'];
 
 const viewerSrv = http.createServer(app);
@@ -545,10 +557,12 @@ try {
   assert.strictEqual(vResp.headers.get('x-content-type-options'), 'nosniff');
   assert.strictEqual(vResp.headers.get('referrer-policy'), 'no-referrer');
   const vHtml = await vResp.text();
-  assert.ok(vHtml.includes('id="media-1"') && vHtml.includes('id="media-2"'), 'Viewer must anchor every source card');
-  assert.ok(vHtml.includes('href="#media-1"') && vHtml.includes('href="#media-2"'), 'Sentences must link to cited #media-N cards');
-  assert.ok(vHtml.includes('jumpToMedia('), 'Viewer must include in-page smooth jump handler');
-  assert.ok(vHtml.includes('STAT / URGENT TRIAGE'), 'Viewer must display triage alerts');
+  assert.ok(vHtml.includes('id="media-3"') && vHtml.includes('id="media-7"') && vHtml.includes('id="media-8"'));
+  assert.ok(vHtml.includes('onclick="jumpToMedia(3, event)"') && vHtml.includes('onclick="jumpToMedia(7, event)"'), 'Each cited badge (#3, #7) must jump to its own media index');
+  assert.ok(vHtml.includes('onclick="jumpToMedia(6, event)"') && vHtml.includes('onclick="jumpToMedia(8, event)"'), 'Parenthesized (#6 , #8) must also jump accurately');
+  assert.strictEqual(vHtml.includes('loading="lazy"'), false, 'Viewer images must not lazy-load so #7/#8 scroll targets remain exact');
+  assert.strictEqual(vHtml.includes('href="#media-'), false, 'Viewer must use button handlers rather than href hash jumps');
+  assert.ok(vHtml.includes('STAT / URGENT TRIAGE'));
 } finally {
   viewerSrv.close();
   mediaViewerStore.clear();
