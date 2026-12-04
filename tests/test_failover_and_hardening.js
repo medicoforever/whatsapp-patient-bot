@@ -532,6 +532,7 @@ try {
   assert.ok(vHtml.includes('focusMedia([3], this, event)') && vHtml.includes('focusMedia([7], this, event)'), 'Each individual cited badge (#3, #7) must isolate itself');
   assert.ok(vHtml.includes('focusMedia([6,8], this, event)'), 'Parenthesized (#6 , #8) must hyperlink to isolate ONLY #6 and #8');
   assert.ok(vHtml.includes('Verify #3 ↗'), 'Handwriting alert must offer 1-click file isolation button');
+  assert.ok(vHtml.includes('onclick="scrollBackToClicked()"') && vHtml.includes('lastClickedTriggerEl') && vHtml.includes("block: 'center'"), 'Back button must return smoothly to exact clicked sentence');
   assert.strictEqual(vHtml.includes('loading="lazy"'), false, 'Default viewer images must not lazy-load');
   assert.strictEqual(vHtml.includes('href="#media-'), false, 'Viewer must not use broken href hash jumps');
 
@@ -540,6 +541,7 @@ try {
   assert.strictEqual(fResp.status, 200);
   const fHtml = await fResp.text();
   assert.ok(fHtml.includes('Showing ONLY cited media: #3, #7 (2 of 8)'));
+  assert.ok(fHtml.includes('↩ Back to Sentence'), 'Focused viewer must surface exact Back to Sentence return control');
   assert.ok(fHtml.includes(`<img src="/media/${vid}/2"`), 'Cited image #3 (index 2) must load eagerly');
   assert.ok(fHtml.includes(`<img src="/media/${vid}/6"`), 'Cited image #7 (index 6) must load eagerly');
   assert.ok(fHtml.includes(`data-defer-src="/media/${vid}/0"`), 'Uncited image #1 (index 0) must defer src until Show All');

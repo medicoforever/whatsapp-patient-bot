@@ -1845,6 +1845,12 @@ app.get('/view/:viewerId', (req, res) => {
                 background: rgba(37, 211, 102, 0.22);
                 color: #ffffff;
             }
+            .return-flash {
+                outline: 2px solid #facc15;
+                outline-offset: 2px;
+                background: rgba(250, 204, 21, 0.22) !important;
+                border-radius: 5px;
+            }
             .claim-badge {
                 display: inline-block;
                 border: 1px solid rgba(37, 211, 102, 0.45);
@@ -1886,7 +1892,9 @@ app.get('/view/:viewerId', (req, res) => {
                 cursor: pointer;
                 flex-shrink: 0;
             }
-            .top-fab { position: fixed; right: 14px; bottom: 16px; background: #25D366; color: #000; border: none; border-radius: 999px; padding: 8px 14px; font-weight: 700; font-size: 12px; cursor: pointer; z-index: 900; box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
+            .fab-dock { position: fixed; right: 14px; bottom: 16px; display: flex; gap: 8px; align-items: center; z-index: 900; }
+            .top-fab { background: #25D366; color: #000; border: none; border-radius: 999px; padding: 8px 14px; font-weight: 700; font-size: 12px; cursor: pointer; box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
+            .all-fab { background: #1e293b; color: #e2e8f0; border: 1px solid #35476e; border-radius: 999px; padding: 8px 12px; font-weight: 700; font-size: 12px; cursor: pointer; box-shadow: 0 4px 12px rgba(0,0,0,0.4); }
             .media-grid {
                 display: grid;
                 grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
@@ -1994,10 +2002,33 @@ app.get('/view/:viewerId', (req, res) => {
         <div class="fullscreen-overlay" id="fsOverlay" onclick="closeFullscreen()">
             <img id="fsImage" src="" alt="Fullscreen">
         </div>
-        <button type="button" class="top-fab" onclick="window.scrollTo({ top: 0, behavior: 'smooth' })">↑ Profile</button>
+        <div class="fab-dock">
+            <button type="button" class="all-fab" id="showAllFab" style="${requestedFiles.length > 0 && media.length > 1 ? 'display:inline-block;' : 'display:none;'}" onclick="showAllMedia()">All (${media.length})</button>
+            <button type="button" class="top-fab" id="backToSourceFab" onclick="scrollBackToClicked()">${requestedFiles.length > 0 ? '↩ Back to Sentence' : '↑ Profile'}</button>
+        </div>
 
         <script>
             const TOTAL_MEDIA = ${media.length};
+            let lastClickedTriggerEl = document.querySelector('.claim-link.active-claim') || null;
+            let lastProfileScrollY = 0;
+
+            function flashTarget(el) {
+                if (!el || !el.classList) return;
+                document.querySelectorAll('.return-flash').forEach(node => node.classList.remove('return-flash'));
+                el.classList.add('return-flash');
+                setTimeout(() => el.classList.remove('return-flash'), 2200);
+            }
+            function scrollBackToClicked() {
+                const target = (lastClickedTriggerEl && document.body.contains(lastClickedTriggerEl))
+                    ? lastClickedTriggerEl
+                    : document.querySelector('.claim-link.active-claim');
+                if (target) {
+                    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    flashTarget(target);
+                } else {
+                    window.scrollTo({ top: lastProfileScrollY || 0, behavior: 'smooth' });
+                }
+            }
             function hydrateCardMedia(node) {
                 if (!node) return;
                 node.querySelectorAll('[data-defer-src]').forEach(el => {
@@ -2012,6 +2043,11 @@ app.get('/view/:viewerId', (req, res) => {
                 }
                 const list = Array.isArray(indices) ? indices.map(Number).filter(n => n >= 1 && n <= TOTAL_MEDIA) : [Number(indices)];
                 if (list.length === 0) return false;
+                if (triggerEl && triggerEl.nodeType === 1) {
+                    lastProfileScrollY = window.scrollY || window.pageYOffset || 0;
+                    const parentItem = triggerEl.closest ? triggerEl.closest('.claim-item, .alert-item') : null;
+                    lastClickedTriggerEl = (parentItem && parentItem.querySelector('.claim-link')) || parentItem || triggerEl;
+                }
                 const wanted = new Set(list);
                 let firstMatch = null;
                 document.querySelectorAll('.media-item').forEach(node => {
@@ -2025,8 +2061,11 @@ app.get('/view/:viewerId', (req, res) => {
                     }
                 });
                 document.querySelectorAll('.claim-link.active-claim').forEach(el => el.classList.remove('active-claim'));
-                if (triggerEl && triggerEl.classList && triggerEl.classList.contains('claim-link')) {
-                    triggerEl.classList.add('active-claim');
+                const highlightClaim = (triggerEl && triggerEl.classList && triggerEl.classList.contains('claim-link'))
+                    ? triggerEl
+                    : (lastClickedTriggerEl && lastClickedTriggerEl.classList && lastClickedTriggerEl.classList.contains('claim-link') ? lastClickedTriggerEl : null);
+                if (highlightClaim) {
+                    highlightClaim.classList.add('active-claim');
                 }
                 document.querySelectorAll('.jump-pill').forEach(p => {
                     const pillNum = parseInt(p.getAttribute('data-pill') || '0', 10);
@@ -2037,6 +2076,14 @@ app.get('/view/:viewerId', (req, res) => {
                 if (banner && bannerText && TOTAL_MEDIA > 1) {
                     bannerText.textContent = '🎯 Showing ONLY cited media: ' + list.map(n => '#' + n).join(', ') + ' (' + list.length + ' of ' + TOTAL_MEDIA + ')';
                     banner.style.display = 'flex';
+                }
+                const backFab = document.getElementById('backToSourceFab');
+                if (backFab && lastClickedTriggerEl) {
+                    backFab.textContent = '↩ Back to Sentence';
+                }
+                const showAllFab = document.getElementById('showAllFab');
+                if (showAllFab && TOTAL_MEDIA > 1) {
+                    showAllFab.style.display = 'inline-block';
                 }
                 if (window.history && window.history.replaceState) {
                     window.history.replaceState(null, '', window.location.pathname + '?files=' + list.join(','));
@@ -2056,6 +2103,12 @@ app.get('/view/:viewerId', (req, res) => {
                 document.querySelectorAll('.jump-pill').forEach((p, idx) => p.classList.toggle('active', triggerEl ? p === triggerEl : idx === 0));
                 const banner = document.getElementById('filterBanner');
                 if (banner) banner.style.display = 'none';
+                const showAllFab = document.getElementById('showAllFab');
+                if (showAllFab) showAllFab.style.display = 'none';
+                const backFab = document.getElementById('backToSourceFab');
+                if (backFab && !lastClickedTriggerEl) {
+                    backFab.textContent = '↑ Profile';
+                }
                 if (window.history && window.history.replaceState) {
                     window.history.replaceState(null, '', window.location.pathname);
                 }
