@@ -28,6 +28,7 @@ import {
   formatJsonBlock,
   getViewerBaseUrl,
   extractSentenceMediaRefs,
+  stripInlineCitations,
   normalizeIllegibleFields
 } from '../index.js';
 
@@ -465,14 +466,20 @@ assert.deepStrictEqual(
   ]),
   ['BP 140/99 vs 140/80 [#2]', 'Se. Creatinine (1.2 vs 1.7) [#3]']
 );
+assert.strictEqual(
+  stripInlineCitations('H/o fever 4 days [#1, #2], K/c/o ILD [#4], r/o flare (#6 , #8).'),
+  'H/o fever 4 days, K/c/o ILD, r/o flare.'
+);
 const withIllegible = formatJsonBlock({
   mrn: '2066293',
   age: '28',
   sex: 'F',
   study: 'MRI Brain',
-  brief: 'Headache',
+  brief: 'H/o headache for 5 days [#1], r/o venous thrombosis [#2, #4]',
   illegible_fields: ['Unclear handwritten note line [#1]', 'Blurry photo region [#3]']
 });
+assert.ok(withIllegible.includes('• Brief: H/o headache for 5 days, r/o venous thrombosis'), 'WhatsApp Quick Reference Brief must be stripped of [#N] citations');
+assert.strictEqual(withIllegible.includes('days [#1]'), false, 'WhatsApp Brief must not leak [#N] citations');
 assert.ok(withIllegible.includes('⚠️ *Needs Verification (Unclear Handwriting / Image Quality):*'));
 assert.ok(withIllegible.includes('• Unclear handwritten note line [#1]'));
 assert.ok(withIllegible.includes('• Blurry photo region [#3]'));
@@ -505,6 +512,7 @@ const fakeMedia = Array.from({ length: 8 }, (_, idx) => ({
 const vid = storeMediaForViewer(fakeMedia);
 const vEntry = mediaViewerStore.get(vid);
 vEntry.profileText = '*Clinical Profile: Status post FESS repair [#3, #7]. Uncited overview sentence. Follow-up CT planned (#6 , #8).*';
+vEntry.brief = 'H/o nasal polyposis [#1, #2], S/p FESS [#3, #7]';
 vEntry.alerts = ['✍️ Faint/Unclear Handwriting (verify): Se. Creatinine 1.2 vs 1.7 [#3]'];
 
 const viewerSrv = http.createServer(app);
@@ -518,6 +526,8 @@ try {
   assert.strictEqual(vResp.headers.get('referrer-policy'), 'no-referrer');
   const vHtml = await vResp.text();
   assert.ok(vHtml.includes('id="media-3"') && vHtml.includes('id="media-7"') && vHtml.includes('id="media-8"'));
+  assert.ok(vHtml.includes('Clinical Brief'), 'Viewer must display interactive Clinical Brief section');
+  assert.ok(vHtml.includes('href="?files=1,2"') && vHtml.includes('focusMedia([1,2], this, event)'), 'Cited brief clause must hyperlink independently to ONLY #1 and #2');
   assert.ok(vHtml.includes('href="?files=3,7"') && vHtml.includes('focusMedia([3,7], this, event)'), 'Sentence must hyperlink to isolate ONLY #3 and #7');
   assert.ok(vHtml.includes('focusMedia([3], this, event)') && vHtml.includes('focusMedia([7], this, event)'), 'Each individual cited badge (#3, #7) must isolate itself');
   assert.ok(vHtml.includes('focusMedia([6,8], this, event)'), 'Parenthesized (#6 , #8) must hyperlink to isolate ONLY #6 and #8');

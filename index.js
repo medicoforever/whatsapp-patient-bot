@@ -155,14 +155,14 @@ Return ONLY the single formatted paragraph described above.
 
 IMPORTANT ADDITIONAL OUTPUT:
 After the Clinical Profile paragraph, you MUST output a second line (separated by a blank line) in EXACTLY this format:
-<<JSON>>{"mrn":"<Registration Number/MRN or Not mentioned>","age":"<age or unknown>","sex":"<M/F/unknown>","study":"<imaging study indicated or Not mentioned>","brief":"<very concise reason for scan using abbreviations like H/o, C/o, K/c/o, etc., mentioning duration of symptoms>","illegible_fields":["<any uncertain handwritten item OR blurry/unclear image region anywhere with possible alternatives & [#N] file tag if >1 file, or [] if all content is 100% clear>"]}<<JSON>>
+<<JSON>>{"mrn":"<Registration Number/MRN or Not mentioned>","age":"<age or unknown>","sex":"<M/F/unknown>","study":"<imaging study indicated or Not mentioned>","brief":"<very concise reason for scan using abbreviations like H/o, C/o, K/c/o, etc., citing [#N] after each clause when >1 file>","illegible_fields":["<any uncertain handwritten item OR blurry/unclear image region anywhere with possible alternatives & [#N] file tag if >1 file, or [] if all content is 100% clear>"]}<<JSON>>
 
 Rules for the JSON line:
 - mrn: Extract the patient's Medical Record Number (MRN), Registration Number, ID, UID, or IP/OP number from the content. If not found, use "Not mentioned".
 - age: Extract patient age from the content. If not found, use "unknown".
 - sex: Extract patient sex/gender from the content. Use "M" for male, "F" for female. If not found, use "unknown".
 - study: The imaging study that is currently indicated/requested (e.g., "CT Thorax", "MRI Brain", "USG Abdomen"). If not obvious from the content, use "Not mentioned".
-- brief: A very short clinical summary using medical abbreviations. Example: "H/o fever and cough for 4 days, SOB for 2 days, K/c/o ILD, Now scan done to r/o infective exacerbation" or "C/o Giddiness for 15 days, slurred speech for 5 days, Right upper limb weakness for 2 days, K/c/o HTN/DM, Now scan done to r/o cerebellar infarct"
+- brief: A very short clinical summary using medical abbreviations. When multiple input files are labeled ([File #1], [File #2], etc.), cite the source file number(s) concisely after each clinical phrase/clause using [#1], [#2] (omit [#N] tags if only 1 file is provided). Example: "H/o fever and cough for 4 days [#1], SOB for 2 days [#1], K/c/o ILD [#2], Now scan done to r/o infective exacerbation [#1, #3]" or "C/o Giddiness for 15 days [#1], slurred speech for 5 days [#1, #2], Right upper limb weakness for 2 days [#2], K/c/o HTN/DM [#3], Now scan done to r/o cerebellar infarct [#3]"
 - illegible_fields: JSON array flagging EVERY part of ANY file where reading certainty is below 100% — whether due to unclear/messy/faint/overwritten handwriting anywhere (even on a sharp photo) OR poor/blurry/cropped image quality (even on printed text). State the affected term/section cleanly, brief alternatives or reason (e.g. "unclear handwriting", "blurry photo"), and the [#N] file number if >1 file is present. Return [] ONLY when all provided content is clearly legible and unambiguous.
 
 
@@ -244,6 +244,7 @@ function storeMediaForViewer(mediaFiles) {
     expiresAt: expiresAt,
     createdAt: Date.now(),
     profileText: '',
+    brief: '',
     study: '',
     alerts: []
   });
@@ -1623,9 +1624,49 @@ function renderMediaCardsMarkup(media, viewerId, activeSet = null) {
   return mediaHtml;
 }
 
+function splitCitedClausesOutsideBrackets(text) {
+  const input = String(text || '').trim();
+  if (!input) return [];
+  const clauses = [];
+  let current = '';
+  let depth = 0;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (ch === '[' || ch === '(') depth++;
+    else if ((ch === ']' || ch === ')') && depth > 0) depth--;
+    current += ch;
+    if (depth === 0 && (ch === ',' || ch === ';' || ch === '.') && (i + 1 >= input.length || /\s/.test(input[i + 1]))) {
+      const cleaned = current.trim();
+      if (cleaned) clauses.push(cleaned);
+      current = '';
+    }
+  }
+  const tail = current.trim();
+  if (tail) clauses.push(tail);
+  return clauses;
+}
+
+function renderCitedSegmentsHtml(segments, mediaCount, requestedFiles = []) {
+  return segments.map((seg) => {
+    const refs = extractSentenceMediaRefs(seg, mediaCount);
+    const effectiveRefs = refs.length > 0 ? refs : (mediaCount === 1 ? [1] : []);
+    if (effectiveRefs.length > 0) {
+      const refsJson = JSON.stringify(effectiveRefs);
+      const filesQuery = effectiveRefs.join(',');
+      const isActiveSeg = requestedFiles.length > 0 && requestedFiles.length === effectiveRefs.length && effectiveRefs.every(r => requestedFiles.includes(r));
+      const badgesHtml = effectiveRefs
+        .map(r => `<button type="button" class="claim-badge" data-target="${r}" onclick="focusMedia([${r}], this, event)">#${r} only ↗</button>`)
+        .join('');
+      return `<span class="claim-item"><a href="?files=${filesQuery}" class="claim-link${isActiveSeg ? ' active-claim' : ''}" data-files="${filesQuery}" onclick="return focusMedia(${refsJson}, this, event);">${escapeHtml(seg)}</a> ${badgesHtml}</span>`;
+    }
+    return `<span class="claim-item"><span>${escapeHtml(seg)}</span></span>`;
+  }).join(' ');
+}
+
 function renderInteractiveProfileHtml(entry, requestedFiles = []) {
   const rawProfile = String(entry?.profileText || '').trim();
-  if (!rawProfile && (!Array.isArray(entry?.alerts) || entry.alerts.length === 0)) {
+  const rawBrief = String(entry?.brief || '').trim();
+  if (!rawProfile && !rawBrief && (!Array.isArray(entry?.alerts) || entry.alerts.length === 0)) {
     return '';
   }
   const mediaCount = Array.isArray(entry?.media) ? entry.media.length : 0;
@@ -1635,20 +1676,10 @@ function renderInteractiveProfileHtml(entry, requestedFiles = []) {
     .map(s => s.trim())
     .filter(Boolean);
 
-  const sentenceChips = sentences.map((sent) => {
-    const refs = extractSentenceMediaRefs(sent, mediaCount);
-    const effectiveRefs = refs.length > 0 ? refs : (mediaCount === 1 ? [1] : []);
-    if (effectiveRefs.length > 0) {
-      const refsJson = JSON.stringify(effectiveRefs);
-      const filesQuery = effectiveRefs.join(',');
-      const isActiveSent = requestedFiles.length > 0 && requestedFiles.length === effectiveRefs.length && effectiveRefs.every(r => requestedFiles.includes(r));
-      const badgesHtml = effectiveRefs
-        .map(r => `<button type="button" class="claim-badge" data-target="${r}" onclick="focusMedia([${r}], this, event)">#${r} only ↗</button>`)
-        .join('');
-      return `<span class="claim-item"><a href="?files=${filesQuery}" class="claim-link${isActiveSent ? ' active-claim' : ''}" data-files="${filesQuery}" onclick="return focusMedia(${refsJson}, this, event);">${escapeHtml(sent)}</a> ${badgesHtml}</span>`;
-    }
-    return `<span class="claim-item"><span>${escapeHtml(sent)}</span></span>`;
-  }).join(' ');
+  const sentenceChips = renderCitedSegmentsHtml(sentences, mediaCount, requestedFiles);
+  const briefHtml = rawBrief
+    ? `<div class="brief-box"><div class="brief-label">⚡ Clinical Brief — tap any phrase to view ONLY its cited image(s)</div><div class="brief-text">${renderCitedSegmentsHtml(splitCitedClausesOutsideBrackets(rawBrief), mediaCount, requestedFiles)}</div></div>`
+    : '';
 
   const alertsHtml = (Array.isArray(entry?.alerts) && entry.alerts.length > 0)
     ? `<div class="alerts-box">${entry.alerts.map(a => {
@@ -1672,6 +1703,7 @@ function renderInteractiveProfileHtml(entry, requestedFiles = []) {
     <div class="profile-card" id="profileTop">
       <div class="profile-title">🩺 Clickable Clinical Profile — tap any highlighted sentence to view ONLY its cited image(s)</div>
       ${alertsHtml}
+      ${briefHtml}
       <div class="profile-sentences">${sentenceChips}</div>
       ${filterBarHtml}
     </div>`;
@@ -1795,6 +1827,9 @@ app.get('/view/:viewerId', (req, res) => {
             .profile-title { font-size: 13px; font-weight: 700; color: #25D366; margin-bottom: 10px; }
             .alerts-box { margin-bottom: 10px; display: flex; flex-direction: column; gap: 6px; }
             .alert-item { background: rgba(251, 191, 36, 0.14); border-left: 3px solid #fbbf24; padding: 7px 10px; border-radius: 6px; font-size: 13px; color: #fef3c7; }
+            .brief-box { background: rgba(15, 23, 42, 0.65); border: 1px solid #2a3a5e; border-left: 3px solid #38bdf8; border-radius: 8px; padding: 9px 11px; margin-bottom: 11px; }
+            .brief-label { font-size: 12px; font-weight: 700; color: #38bdf8; margin-bottom: 5px; }
+            .brief-text { line-height: 1.75; font-size: 13.5px; }
             .profile-sentences { line-height: 1.8; font-size: 14px; }
             .claim-item { margin-right: 4px; }
             .claim-link {
@@ -2477,13 +2512,21 @@ function normalizeIllegibleFields(illegibleFields) {
   return normalized;
 }
 
+function stripInlineCitations(text) {
+  return String(text || '')
+    .replace(/\s*[\[(][^\]\)\n]*#\d+[^\]\)\n]*[\])]/g, '')
+    .replace(/\s+([,;:.!?])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 function formatJsonBlock(jsonData) {
   if (!jsonData) return '';
   const mrn = jsonData.mrn || 'Not mentioned';
   const age = jsonData.age || 'unknown';
   const sex = jsonData.sex || 'unknown';
   const study = jsonData.study || 'Not mentioned';
-  const brief = jsonData.brief || '';
+  const brief = stripInlineCitations(jsonData.brief || '');
   const illegible = normalizeIllegibleFields(jsonData.illegible_fields);
   let block = `\n\n📋 *Quick Reference:*\n• MRN/Reg No: ${mrn}\n• Age: ${age}\n• Sex: ${sex}\n• Study: ${study}\n• Brief: ${brief}`;
   if (illegible.length > 0) {
@@ -4689,6 +4732,7 @@ Today's current date is ${currentDate}. Please pay extremely close attention to 
     if (viewerId && mediaViewerStore.has(viewerId)) {
       const viewerEntry = mediaViewerStore.get(viewerId);
       viewerEntry.profileText = rawPrimaryBody.replace(/\n*_\{model used:[^}]+\}_/gi, '').trim();
+      viewerEntry.brief = String(jsonData?.brief || '').trim();
       viewerEntry.study = jsonData?.study || '';
       const illegibleList = normalizeIllegibleFields(jsonData?.illegible_fields);
       viewerEntry.alerts = illegibleList.map(item => `⚠️ Verify unclear source/handwriting: ${item}`);
@@ -5043,6 +5087,7 @@ export {
   GROUP_REPLY_FOOTER,
   getViewerBaseUrl,
   extractSentenceMediaRefs,
+  stripInlineCitations,
   normalizeIllegibleFields
 };
 
