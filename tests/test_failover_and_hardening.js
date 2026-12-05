@@ -26,10 +26,16 @@ import {
   getCurrentRenderServiceId,
   isAuthorizedRenderInstance,
   formatJsonBlock,
+  formatVerificationBlock,
+  formatInteractiveViewerBlock,
+  buildWhatsappClinicalMessage,
   getViewerBaseUrl,
   extractSentenceMediaRefs,
   stripInlineCitations,
-  normalizeIllegibleFields
+  normalizeIllegibleFields,
+  MAX_MONGO_VIEWER_BYTES,
+  getViewerEntry,
+  saveViewerEntryToMongo
 } from '../index.js';
 
 import {
@@ -467,24 +473,39 @@ assert.deepStrictEqual(
   ['BP 140/99 vs 140/80 [#2]', 'Se. Creatinine (1.2 vs 1.7) [#3]']
 );
 assert.strictEqual(
-  stripInlineCitations('H/o fever 4 days [#1, #2], K/c/o ILD [#4], r/o flare (#6 , #8).'),
-  'H/o fever 4 days, K/c/o ILD, r/o flare.'
+  stripInlineCitations('H/o fever 4 days [#1, #2], K/c/o ILD [#4], r/o flare (#6 , #8).*'),
+  'H/o fever 4 days, K/c/o ILD, r/o flare.*'
 );
-const withIllegible = formatJsonBlock({
+const jsonSample = {
   mrn: '2066293',
   age: '28',
   sex: 'F',
   study: 'MRI Brain',
   brief: 'H/o headache for 5 days [#1], r/o venous thrombosis [#2, #4]',
   illegible_fields: ['Unclear handwritten note line [#1]', 'Blurry photo region [#3]']
+};
+const withQuickRef = formatJsonBlock(jsonSample);
+assert.ok(withQuickRef.includes('• *Brief:* H/o headache for 5 days, r/o venous thrombosis'), 'WhatsApp Quick Reference Brief must be stripped of [#N] citations');
+assert.ok(withQuickRef.includes('• *Age:* 28  |  *Sex:* F'));
+assert.strictEqual(withQuickRef.includes('days [#1]'), false, 'WhatsApp Brief must not leak [#N] citations');
+const verifyBlock = formatVerificationBlock(jsonSample);
+assert.ok(verifyBlock.includes('⚠️ *Needs Verification (Unclear Handwriting / Image Quality):*'));
+assert.ok(verifyBlock.includes('• Unclear handwritten note line [#1]'));
+assert.ok(verifyBlock.includes('• Blurry photo region [#3]'));
+assert.strictEqual(formatVerificationBlock({ ...jsonSample, illegible_fields: [] }), '');
+const composed = buildWhatsappClinicalMessage({
+  cleanPrimaryText: stripInlineCitations('*Clinical Profile: Fever [#1].*'),
+  jsonData: jsonSample,
+  viewerUrl: 'https://viewer.example.com/view/abc123',
+  mediaSummary: '📥 *Input Media:* 2 Images',
+  senderContactText: '\n\n👤 *Sent by:* Sruthi',
+  includeFooter: true
 });
-assert.ok(withIllegible.includes('• Brief: H/o headache for 5 days, r/o venous thrombosis'), 'WhatsApp Quick Reference Brief must be stripped of [#N] citations');
-assert.strictEqual(withIllegible.includes('days [#1]'), false, 'WhatsApp Brief must not leak [#N] citations');
-assert.ok(withIllegible.includes('⚠️ *Needs Verification (Unclear Handwriting / Image Quality):*'));
-assert.ok(withIllegible.includes('• Unclear handwritten note line [#1]'));
-assert.ok(withIllegible.includes('• Blurry photo region [#3]'));
-const clearJson = formatJsonBlock({ mrn: '2066293', age: '28', sex: 'F', study: 'MRI Brain', brief: 'Headache', illegible_fields: [] });
-assert.strictEqual(clearJson.includes('Needs Verification'), false);
+assert.strictEqual(composed.includes('Fever [#1]'), false);
+assert.ok(composed.indexOf('📋 *Quick Reference:*') < composed.indexOf('For verifying the clinical profile manually'));
+assert.ok(composed.indexOf('https://viewer.example.com/view/abc123') < composed.indexOf('📥 *Input Media:* 2 Images'));
+assert.ok(composed.indexOf('📥 *Input Media:* 2 Images') < composed.indexOf('⚠️ *Needs Verification'));
+assert.ok(composed.indexOf('⚠️ *Needs Verification') < composed.indexOf('👤 *Sent by:* Sruthi'));
 
 // 14.2 Verify redundant gemini-decision-1 code is removed from runtime HTML/logic
 const botSrc = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8');
@@ -549,7 +570,28 @@ try {
   viewerSrv.close();
   mediaViewerStore.clear();
 }
-console.log('  ✅ PASS: Handwriting normalization, clickable sentence isolation & egress-saving ?files filter verified.');
+
+// 14.4 Hybrid L1 RAM + L2 MongoDB 48h TTL fallback & size cap protection
+const fakeMongoDocs = new Map();
+const mockViewerModel = {
+  updateOne: async ({ viewerId }, { $set }) => { fakeMongoDocs.set(viewerId, $set); },
+  findOne: ({ viewerId }) => ({ lean: async () => fakeMongoDocs.get(viewerId) || null }),
+  deleteOne: async ({ viewerId }) => { fakeMongoDocs.delete(viewerId); }
+};
+const l2Id = storeMediaForViewer([{ type: 'image', data: Buffer.from('l2_test').toString('base64'), mimeType: 'image/jpeg', caption: 'L2 Page' }]);
+const l2Entry = mediaViewerStore.get(l2Id);
+l2Entry.profileText = '*Clinical Profile: L2 restored [#1].*';
+const savedOk = await saveViewerEntryToMongo(l2Id, l2Entry, mockViewerModel);
+assert.strictEqual(savedOk, true, 'Under-cap viewer entry must persist to L2 MongoDB');
+const oversizedSkipped = await saveViewerEntryToMongo('too_big_id', { ...l2Entry, byteSize: MAX_MONGO_VIEWER_BYTES + 1 }, mockViewerModel);
+assert.strictEqual(oversizedSkipped, false, 'Oversized entry > MAX_MONGO_VIEWER_BYTES must skip MongoDB persistence cleanly');
+mediaViewerStore.clear(); // Simulate restart / RAM LRU eviction
+const restored = await getViewerEntry(l2Id, mockViewerModel);
+assert.strictEqual(restored.status, 'ok');
+assert.strictEqual(restored.entry.profileText, '*Clinical Profile: L2 restored [#1].*');
+assert.ok(mediaViewerStore.has(l2Id), 'Reading from L2 MongoDB must warm entry back into L1 RAM cache');
+mediaViewerStore.clear();
+console.log('  ✅ PASS: Clean uncited WhatsApp layout, clickable viewer citations, 48h L2 Mongo fallback & size-cap verified.');
 
 console.log('\n--------------------------------------------------');
 console.log('Summary: All 14 Test Suites Passed Successfully!');

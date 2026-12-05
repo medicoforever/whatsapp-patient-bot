@@ -80,7 +80,7 @@ const CONFIG = {
     MRI_TARGET: process.env.GROUP_MRI_TARGET
   },
 
-  MEDIA_VIEWER_EXPIRY_MS: 12 * 60 * 60 * 1000, // 12 hours
+  MEDIA_VIEWER_EXPIRY_MS: 48 * 60 * 60 * 1000, // 48 hours
   MEDIA_TIMEOUT_MS: 300000, // 5 minutes (Standard users)
   AUTO_PROCESS_DELAY_MS: 60000, // 60 seconds (Auto-groups)
 
@@ -189,10 +189,11 @@ IMPORTANT: Always identify whether the user is asking a question or providing ad
 };
 
 // ======================================================================
-// 🔗 MEDIA VIEWER STORE (In-Memory with 12hr Expiry & 512MB RAM Bounds)
+// 🔗 MEDIA VIEWER STORE (L1 RAM Cache + L2 MongoDB 48hr TTL Persistence)
 // ======================================================================
-const MAX_MEDIA_VIEWER_ENTRIES = 30;
-const MAX_VIEWER_RAM_BYTES = 80 * 1024 * 1024; // 80 MB RAM cap for source viewer store
+const MAX_MEDIA_VIEWER_ENTRIES = 60;
+const MAX_VIEWER_RAM_BYTES = 110 * 1024 * 1024; // 110 MB RAM cap (safe under 512 MB Render tier)
+const MAX_MONGO_VIEWER_BYTES = 5 * 1024 * 1024; // 5 MB L2 cap per case to protect M0 512 MB DB
 const mediaViewerStore = new Map();
 
 function getMediaViewerTotalBytes() {
@@ -203,9 +204,30 @@ function getMediaViewerTotalBytes() {
   return total;
 }
 
+function putMediaViewerInRam(viewerId, entry) {
+  if (!viewerId || !entry) return;
+  if (mediaViewerStore.has(viewerId)) {
+    mediaViewerStore.delete(viewerId);
+  }
+  const entryByteSize = entry.byteSize || 0;
+  let currentBytes = getMediaViewerTotalBytes();
+  while (
+    mediaViewerStore.size > 0 &&
+    (mediaViewerStore.size >= MAX_MEDIA_VIEWER_ENTRIES || currentBytes + entryByteSize > MAX_VIEWER_RAM_BYTES)
+  ) {
+    const oldestKey = mediaViewerStore.keys().next().value;
+    const evicted = mediaViewerStore.get(oldestKey);
+    currentBytes -= (evicted?.byteSize || 0);
+    mediaViewerStore.delete(oldestKey);
+    log('🧹', `Evicted oldest media viewer (${oldestKey.substring(0, 8)}...) from L1 RAM cache`);
+  }
+  mediaViewerStore.set(viewerId, entry);
+}
+
 function storeMediaForViewer(mediaFiles) {
   const viewerId = crypto.randomBytes(16).toString('hex');
-  const expiresAt = Date.now() + (CONFIG.MEDIA_VIEWER_EXPIRY_MS || 12 * 60 * 60 * 1000);
+  const expiryMs = CONFIG.MEDIA_VIEWER_EXPIRY_MS || 48 * 60 * 60 * 1000;
+  const expiresAt = Date.now() + expiryMs;
 
   const viewableMedia = [];
   let entryByteSize = 0;
@@ -225,20 +247,7 @@ function storeMediaForViewer(mediaFiles) {
 
   if (viewableMedia.length === 0) return null;
 
-  // Enforce global entry count & byte caps via LRU eviction
-  let currentBytes = getMediaViewerTotalBytes();
-  while (
-    mediaViewerStore.size > 0 &&
-    (mediaViewerStore.size >= MAX_MEDIA_VIEWER_ENTRIES || currentBytes + entryByteSize > MAX_VIEWER_RAM_BYTES)
-  ) {
-    const oldestKey = mediaViewerStore.keys().next().value;
-    const evicted = mediaViewerStore.get(oldestKey);
-    currentBytes -= (evicted?.byteSize || 0);
-    mediaViewerStore.delete(oldestKey);
-    log('🧹', `Evicted oldest media viewer (${oldestKey.substring(0, 8)}...) to stay under RAM cap`);
-  }
-
-  mediaViewerStore.set(viewerId, {
+  const entry = {
     media: viewableMedia,
     byteSize: entryByteSize,
     expiresAt: expiresAt,
@@ -247,18 +256,94 @@ function storeMediaForViewer(mediaFiles) {
     brief: '',
     study: '',
     alerts: []
-  });
+  };
 
-  log('🔗', `Media viewer created: ${viewerId} (${viewableMedia.length} files, ${Math.round(entryByteSize / 1024)}KB, expires in 12h)`);
+  putMediaViewerInRam(viewerId, entry);
+
+  log('🔗', `Media viewer created: ${viewerId} (${viewableMedia.length} files, ${Math.round(entryByteSize / 1024)}KB, expires in ${Math.round(expiryMs / 3600000)}h)`);
 
   setTimeout(() => {
     if (mediaViewerStore.has(viewerId)) {
       mediaViewerStore.delete(viewerId);
       log('🧹', `Media viewer expired and cleaned: ${viewerId}`);
     }
-  }, (CONFIG.MEDIA_VIEWER_EXPIRY_MS || 12 * 60 * 60 * 1000)).unref?.();
+  }, expiryMs).unref?.();
 
   return viewerId;
+}
+
+async function saveViewerEntryToMongo(viewerId, entry, modelOverride = null) {
+  if (!viewerId || !entry) return false;
+  if ((entry.byteSize || 0) > MAX_MONGO_VIEWER_BYTES) {
+    log('⏭️', `Skipped L2 Mongo viewer persistence for ${viewerId.substring(0, 8)}... (${Math.round((entry.byteSize || 0) / 1024)}KB > ${Math.round(MAX_MONGO_VIEWER_BYTES / 1024)}KB cap)`);
+    return false;
+  }
+  const model = modelOverride || getMediaViewerModel();
+  if (!model) return false;
+  try {
+    await model.updateOne(
+      { viewerId },
+      {
+        $set: {
+          viewerId,
+          media: entry.media,
+          byteSize: entry.byteSize || 0,
+          createdAt: entry.createdAt || Date.now(),
+          expiresAt: entry.expiresAt,
+          expireAt: new Date(entry.expiresAt),
+          profileText: entry.profileText || '',
+          brief: entry.brief || '',
+          study: entry.study || '',
+          alerts: Array.isArray(entry.alerts) ? entry.alerts : []
+        }
+      },
+      { upsert: true }
+    );
+    return true;
+  } catch (err) {
+    log('⚠️', `L2 Mongo viewer save failed (${viewerId.substring(0, 8)}...): ${err.message}`);
+    return false;
+  }
+}
+
+async function getViewerEntry(viewerId, modelOverride = null) {
+  if (!viewerId) return { status: 'missing', entry: null };
+  const ramEntry = mediaViewerStore.get(viewerId);
+  if (ramEntry) {
+    if (Date.now() >= ramEntry.expiresAt) {
+      mediaViewerStore.delete(viewerId);
+      return { status: 'expired', entry: null };
+    }
+    mediaViewerStore.delete(viewerId);
+    mediaViewerStore.set(viewerId, ramEntry);
+    return { status: 'ok', entry: ramEntry };
+  }
+
+  const model = modelOverride || getMediaViewerModel();
+  if (!model) return { status: 'missing', entry: null };
+  try {
+    const doc = await model.findOne({ viewerId }).lean();
+    if (!doc) return { status: 'missing', entry: null };
+    if (Date.now() >= doc.expiresAt) {
+      try { await model.deleteOne({ viewerId }); } catch (_) {}
+      return { status: 'expired', entry: null };
+    }
+    const hydrated = {
+      media: Array.isArray(doc.media) ? doc.media : [],
+      byteSize: doc.byteSize || 0,
+      expiresAt: doc.expiresAt,
+      createdAt: doc.createdAt || Date.now(),
+      profileText: doc.profileText || '',
+      brief: doc.brief || '',
+      study: doc.study || '',
+      alerts: Array.isArray(doc.alerts) ? doc.alerts : []
+    };
+    putMediaViewerInRam(viewerId, hydrated);
+    return { status: 'ok', entry: hydrated };
+  } catch (err) {
+    log('⚠️', `L2 Mongo viewer read failed (${viewerId.substring(0, 8)}...): ${err.message}`);
+    return { status: 'missing', entry: null };
+  }
 }
 
 setInterval(() => {
@@ -592,6 +677,29 @@ function getPendingMediaModel() {
     PendingMediaModel = mongoose.model('PendingMedia', pendingMediaSchema);
   }
   return PendingMediaModel;
+}
+
+const mediaViewerSchema = new mongoose.Schema({
+  viewerId: { type: String, required: true, unique: true },
+  media: [{ type: mongoose.Schema.Types.Mixed, _id: false }],
+  byteSize: { type: Number, default: 0 },
+  createdAt: { type: Number, default: Date.now },
+  expiresAt: { type: Number, required: true },
+  expireAt: { type: Date, required: true },
+  profileText: { type: String, default: '' },
+  brief: { type: String, default: '' },
+  study: { type: String, default: '' },
+  alerts: [{ type: String }]
+}, { collection: 'whatsapp_media_viewers' });
+
+mediaViewerSchema.index({ expireAt: 1 }, { expireAfterSeconds: 0 });
+
+let MediaViewerModel;
+function getMediaViewerModel() {
+  if (!MediaViewerModel && mongoose.connection && mongoose.connection.readyState === 1) {
+    MediaViewerModel = mongoose.model('MediaViewer', mediaViewerSchema);
+  }
+  return MediaViewerModel;
 }
 
 
@@ -1712,12 +1820,12 @@ function renderInteractiveProfileHtml(entry, requestedFiles = []) {
 // ======================================================================
 // 🔗 MEDIA VIEWER ROUTE
 // ======================================================================
-app.get('/view/:viewerId', (req, res) => {
+app.get('/view/:viewerId', async (req, res) => {
   setViewerSecurityHeaders(res);
   const { viewerId } = req.params;
-  const entry = mediaViewerStore.get(viewerId);
+  const { status: viewerStatus, entry } = await getViewerEntry(viewerId);
 
-  if (!entry) {
+  if (viewerStatus === 'missing') {
     return res.status(404).send(`
     <!DOCTYPE html>
     <html>
@@ -1737,14 +1845,13 @@ app.get('/view/:viewerId', (req, res) => {
         <div class="container">
             <div class="icon">⏰</div>
             <h1>Link Expired or Invalid</h1>
-            <p>This media viewer link has expired (12 hour limit) or does not exist.</p>
+            <p>This media viewer link has expired (48 hour limit) or the server restarted/rotated.</p>
         </div>
     </body>
     </html>`);
   }
 
-  if (Date.now() >= entry.expiresAt) {
-    mediaViewerStore.delete(viewerId);
+  if (viewerStatus === 'expired' || !entry) {
     return res.status(410).send(`
     <!DOCTYPE html>
     <html>
@@ -1764,15 +1871,11 @@ app.get('/view/:viewerId', (req, res) => {
         <div class="container">
             <div class="icon">⏰</div>
             <h1>Link Expired</h1>
-            <p>This media viewer link has expired (12 hour limit).</p>
+            <p>This media viewer link has expired (48 hour limit).</p>
         </div>
     </body>
     </html>`);
   }
-
-  // Refresh LRU recency on active viewer access
-  mediaViewerStore.delete(viewerId);
-  mediaViewerStore.set(viewerId, entry);
 
   const media = entry.media;
   const remainingMs = entry.expiresAt - Date.now();
@@ -2133,13 +2236,13 @@ app.get('/view/:viewerId', (req, res) => {
     </html>`);
 });
 
-app.get('/media/:viewerId/:index', (req, res) => {
+app.get('/media/:viewerId/:index', async (req, res) => {
   setViewerSecurityHeaders(res);
   const { viewerId, index } = req.params;
   const idx = parseInt(index);
-  const entry = mediaViewerStore.get(viewerId);
+  const { status: viewerStatus, entry } = await getViewerEntry(viewerId);
 
-  if (!entry || Date.now() >= entry.expiresAt) {
+  if (viewerStatus !== 'ok' || !entry) {
     return res.status(404).send('Not found or expired');
   }
 
@@ -2568,8 +2671,8 @@ function normalizeIllegibleFields(illegibleFields) {
 function stripInlineCitations(text) {
   return String(text || '')
     .replace(/\s*[\[(][^\]\)\n]*#\d+[^\]\)\n]*[\])]/g, '')
-    .replace(/\s+([,;:.!?])/g, '$1')
-    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([,;:.!?])(\*?)/g, '$1$2')
+    .replace(/([ \t]){2,}/g, ' ')
     .trim();
 }
 
@@ -2580,12 +2683,55 @@ function formatJsonBlock(jsonData) {
   const sex = jsonData.sex || 'unknown';
   const study = jsonData.study || 'Not mentioned';
   const brief = stripInlineCitations(jsonData.brief || '');
+  return `\n\n📋 *Quick Reference:*\n• *MRN/Reg No:* ${mrn}\n• *Age:* ${age}  |  *Sex:* ${sex}\n• *Study:* ${study}\n• *Brief:* ${brief}`;
+}
+
+function formatVerificationBlock(jsonData) {
+  if (!jsonData) return '';
   const illegible = normalizeIllegibleFields(jsonData.illegible_fields);
-  let block = `\n\n📋 *Quick Reference:*\n• MRN/Reg No: ${mrn}\n• Age: ${age}\n• Sex: ${sex}\n• Study: ${study}\n• Brief: ${brief}`;
-  if (illegible.length > 0) {
-    block += `\n\n⚠️ *Needs Verification (Unclear Handwriting / Image Quality):*\n${illegible.map(item => `• ${item}`).join('\n')}`;
+  if (illegible.length === 0) return '';
+  return `\n\n⚠️ *Needs Verification (Unclear Handwriting / Image Quality):*\n${illegible.map(item => `• ${item}`).join('\n')}`;
+}
+
+function formatInteractiveViewerBlock(viewerUrl) {
+  if (!viewerUrl) return '';
+  return `\n\n━━━━━━━━━━━━━━━━━━━━━━\n🔎 *For verifying the clinical profile manually:*\n👇 Interactive clinical profile & Source Media viewer (tap any sentence to view only its cited source image & verify handwriting).\n👇\n${viewerUrl}\n\n⚠️ _If browser warning comes in this site - click *Details* ➔ *Visit site*. Link may expire after ~48 hrs (or on server restart/rotation)._`;
+}
+
+function buildWhatsappClinicalMessage({
+  headerPrefix = '',
+  captionHeader = '',
+  cleanPrimaryText = '',
+  jsonData = null,
+  viewerUrl = null,
+  mediaSummary = '',
+  senderContactText = '',
+  includeFooter = false
+}) {
+  let msg = '';
+  if (captionHeader && captionHeader.trim().length > 0) {
+    msg += `${captionHeader.trim()}\n\n`;
   }
-  return block;
+  msg += `${headerPrefix}${cleanPrimaryText}`;
+  if (jsonData) {
+    msg += formatJsonBlock(jsonData);
+  }
+  if (viewerUrl) {
+    msg += formatInteractiveViewerBlock(viewerUrl);
+  }
+  if (mediaSummary) {
+    msg += `\n\n${mediaSummary}`;
+  }
+  if (jsonData) {
+    msg += formatVerificationBlock(jsonData);
+  }
+  if (senderContactText) {
+    msg += senderContactText;
+  }
+  if (includeFooter) {
+    msg += GROUP_REPLY_FOOTER;
+  }
+  return msg;
 }
 
 // 🔧 FIX #2: Updated formatSenderContact to handle users without usernames properly
@@ -2625,8 +2771,6 @@ https://medicoforever.github.io/Radiology-dictation-/
 
 📚 *MRI protocol books*
 https://notebooklm.google.com/notebook/467e8684-c512-488f-b1f7-3a450e344cd5`;
-
-const SOURCE_MEDIA_HELP_NOTE = `\n💡 _Tap the *Source Media* link above for the interactive Clinical Profile (tap any sentence to view only its cited source image & verify handwriting). If a browser warning appears, tap *Details* ➔ *Visit site*._`;
 // ======================================================================
 
 async function loadBaileys() {
@@ -4780,43 +4924,39 @@ Today's current date is ${currentDate}. Please pay extremely close attention to 
       throw new Error('Received empty response from AI');
     }
 
-    const primaryResponseText = rawPrimaryBody.trim();
+    const rawProfileForViewer = rawPrimaryBody.replace(/\n*_\{model used:[^}]+\}_/gi, '').trim();
+    const primaryResponseText = stripInlineCitations(rawPrimaryBody);
 
     if (viewerId && mediaViewerStore.has(viewerId)) {
       const viewerEntry = mediaViewerStore.get(viewerId);
-      viewerEntry.profileText = rawPrimaryBody.replace(/\n*_\{model used:[^}]+\}_/gi, '').trim();
+      viewerEntry.profileText = rawProfileForViewer;
       viewerEntry.brief = String(jsonData?.brief || '').trim();
       viewerEntry.study = jsonData?.study || '';
       const illegibleList = normalizeIllegibleFields(jsonData?.illegible_fields);
       viewerEntry.alerts = illegibleList.map(item => `⚠️ Verify unclear source/handwriting: ${item}`);
+      void saveViewerEntryToMongo(viewerId, viewerEntry);
     }
 
     if (isSecondaryMode && !isFollowUp) {
       // Build mentions array for this message
       const step1Mentions = getValidMentions(senderId);
-      let step1Text = `📝 *Clinical Profile (Step 1):*\n\n${primaryResponseText}`;
-      if (jsonData) {
-        step1Text += formatJsonBlock(jsonData);
-      }
-      step1Text += `\n\n${mediaSummary}`;
-      if (viewerUrl) {
-        step1Text += `\n\n🔗 *Source Media:* ${viewerUrl}`;
-      }
-      // Add sender contact for auto-group routing using @mention
+      let step1SenderText = '';
       if (targetChatId) {
         const senderContact = formatSenderContact(senderId, senderName);
-        step1Text += senderContact.text;
+        step1SenderText = senderContact.text;
         if (senderContact.mentionId && !step1Mentions.includes(senderContact.mentionId)) {
           step1Mentions.push(senderContact.mentionId);
         }
       }
-      if (viewerUrl) {
-        step1Text += SOURCE_MEDIA_HELP_NOTE;
-      }
-      // Add footer to groups only to avoid DM spam filters
-      if (destinationChatId.endsWith('@g.us')) {
-        step1Text += GROUP_REPLY_FOOTER;
-      }
+      const step1Text = buildWhatsappClinicalMessage({
+        headerPrefix: '📝 *Clinical Profile (Step 1):*\n\n',
+        cleanPrimaryText: primaryResponseText,
+        jsonData,
+        viewerUrl,
+        mediaSummary,
+        senderContactText: step1SenderText,
+        includeFooter: destinationChatId.endsWith('@g.us')
+      });
 
       await safeSendMessage(sock, destinationChatId, {
         text: step1Text,
@@ -4839,19 +4979,16 @@ ${primaryResponseText}
       // Build mentions array for secondary message
       const step2Mentions = getValidMentions(senderId);
       let finalSecondaryText = `🧠 *Secondary Analysis (Step 2):*\n\n${secondaryResponseText}`;
-      finalSecondaryText += `\n\n${mediaSummary}`;
       if (viewerUrl && destinationChatId.endsWith('@g.us')) {
-        finalSecondaryText += `\n\n🔗 *Source Media:* ${viewerUrl}`;
+        finalSecondaryText += formatInteractiveViewerBlock(viewerUrl);
       }
+      finalSecondaryText += `\n\n${mediaSummary}`;
       if (targetChatId) {
         const senderContact = formatSenderContact(senderId, senderName);
         finalSecondaryText += senderContact.text;
         if (senderContact.mentionId && !step2Mentions.includes(senderContact.mentionId)) {
           step2Mentions.push(senderContact.mentionId);
         }
-      }
-      if (viewerUrl && destinationChatId.endsWith('@g.us')) {
-        finalSecondaryText += SOURCE_MEDIA_HELP_NOTE;
       }
       // Add footer to all chats
 finalSecondaryText += GROUP_REPLY_FOOTER;
@@ -4905,50 +5042,34 @@ finalSecondaryText += GROUP_REPLY_FOOTER;
     // 🚫 Typing indicators removed: Baileys sendPresenceUpdate causes infinite hangs 
     // and crashes if the network is unstable or socket is reconnecting.
 
-    let finalResponseText = primaryResponseText.length <= 60000
+    const boundedPrimaryText = primaryResponseText.length <= 60000
       ? primaryResponseText
       : primaryResponseText.substring(0, 60000) + '\n\n_(truncated)_';
 
-    if (targetChatId && allOriginalText.length > 0) {
-      const captionHeader = allOriginalText.map(t => t.replace(/^\[.*?\]:\s*/, '')).join('\n');
-      if (captionHeader.trim().length > 0) {
-        finalResponseText = `${captionHeader}\n\n${finalResponseText}`;
-      }
-    }
+    const captionHeader = (targetChatId && allOriginalText.length > 0)
+      ? allOriginalText.map(t => t.replace(/^\[.*?\]:\s*/, '')).join('\n')
+      : '';
 
-    // Append JSON block
-    if (jsonData) {
-      finalResponseText += formatJsonBlock(jsonData);
-    }
-
-    // 📥 Append deterministic Input Media Summary
-    finalResponseText += `\n\n${mediaSummary}`;
-
-    // 🔗 Append viewer URL to response (for group chats)
-    if (viewerUrl && destinationChatId.endsWith('@g.us')) {
-      finalResponseText += `\n\n🔗 *Source Media:* ${viewerUrl}`;
-    }
-
-    // Build mentions array
     const finalMentions = getValidMentions(senderId);
-
-    // 👤 Append sender contact for auto-group routing using @mention
+    let senderContactText = '';
     if (targetChatId) {
       const senderContact = formatSenderContact(senderId, senderName);
-      finalResponseText += senderContact.text;
+      senderContactText = senderContact.text;
       if (senderContact.mentionId && !finalMentions.includes(senderContact.mentionId)) {
         finalMentions.push(senderContact.mentionId);
       }
     }
 
-    if (viewerUrl && destinationChatId.endsWith('@g.us')) {
-      finalResponseText += SOURCE_MEDIA_HELP_NOTE;
-    }
-
-    // 💬 Append footer to all group chats (SKIP for DMs to bypass spam filters)
-    if (destinationChatId.endsWith('@g.us')) {
-      finalResponseText += GROUP_REPLY_FOOTER;
-    }
+    const isGroupDestination = destinationChatId.endsWith('@g.us');
+    const finalResponseText = buildWhatsappClinicalMessage({
+      captionHeader,
+      cleanPrimaryText: boundedPrimaryText,
+      jsonData,
+      viewerUrl: isGroupDestination ? viewerUrl : null,
+      mediaSummary,
+      senderContactText,
+      includeFooter: isGroupDestination
+    });
 
     const sentMessage = await safeSendMessage(getActiveSock(sockParam), destinationChatId, {
       text: finalResponseText,
@@ -5113,6 +5234,9 @@ export {
   parseJsonFromResponse,
   stripJsonFromResponse,
   formatJsonBlock,
+  formatVerificationBlock,
+  formatInteractiveViewerBlock,
+  buildWhatsappClinicalMessage,
   isMessageAlreadyProcessed,
   processedMessageIds,
   groupMediaSmartly,
@@ -5132,6 +5256,9 @@ export {
   runWithTimeout,
   MAX_MEDIA_VIEWER_ENTRIES,
   MAX_VIEWER_RAM_BYTES,
+  MAX_MONGO_VIEWER_BYTES,
+  getViewerEntry,
+  saveViewerEntryToMongo,
   chatContexts,
   storeContext,
   DEFAULT_ALLOWED_RENDER_SERVICE_IDS,

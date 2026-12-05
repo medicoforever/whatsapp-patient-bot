@@ -4,7 +4,7 @@ process.env.NODE_ENV = 'test';
 import assert from 'assert';
 import crypto from 'crypto';
 import sharp from 'sharp';
-import { formatInputMediaSummary, optimizeImageForAi, processMedia, setMockSock, setGenerateGeminiContentMock } from '../index.js';
+import { formatInputMediaSummary, optimizeImageForAi, processMedia, setMockSock, setGenerateGeminiContentMock, mediaViewerStore } from '../index.js';
 
 console.log('🧪 Starting Bandwidth Optimization & Media Summary Test Suite...\n');
 
@@ -113,7 +113,7 @@ await runAsyncTest('processMedia includes deterministic media summary and source
   setMockSock(mockSock);
 
   setGenerateGeminiContentMock(async () => {
-    return '*Clinical Profile: Test clinical profile summary.*';
+    return `*Clinical Profile: Test clinical profile summary [#1]. Previous MRI reviewed [#2].*\n\n<<JSON>>{"mrn":"12345","age":"45","sex":"M","study":"CT Brain","brief":"H/o headache [#1], r/o bleed [#2]","illegible_fields":["Date blurred [#2]"]}<<JSON>>`;
   });
 
   const testMedia = [
@@ -127,13 +127,28 @@ await runAsyncTest('processMedia includes deterministic media summary and source
   assert.strictEqual(sentMessages.length, 1, 'Should have sent 1 message');
   const text = sentMessages[0].content.text;
 
-  // Verify Media Summary is present
-  assert.ok(text.includes('📥 *Input Media:* 2 Images, 1 PDF'), 'Message must contain deterministic media summary');
+  // Verify citations [#1] / [#2] are stripped from WhatsApp Clinical Profile & Brief (kept in Interactive Viewer only!)
+  assert.strictEqual(text.includes('summary [#1]'), false, 'WhatsApp Clinical Profile must NOT contain [#N] citations');
+  assert.strictEqual(text.includes('headache [#1]'), false, 'WhatsApp Brief must NOT contain [#N] citations');
+  assert.ok(text.includes('*Clinical Profile: Test clinical profile summary. Previous MRI reviewed.*'), 'Clean uncited Clinical Profile must be preserved for copy-paste');
 
-  // Verify Source Media viewer link & interactive usage tip exist in group
-  assert.ok(text.includes('/view/'), 'Message must contain /view/ link in group chat');
-  assert.ok(text.includes('Source Media'), 'Message must contain Source Media link in group chat');
-  assert.ok(text.includes('Details') && text.includes('Visit site'), 'Message must include simple Source Media interactive tip after viewer/sender');
+  // Verify exact order: Clinical Profile -> Quick Reference -> Interactive Viewer block -> Input Media -> Needs Verification -> Footer
+  const idxProfile = text.indexOf('*Clinical Profile:');
+  const idxQuickRef = text.indexOf('📋 *Quick Reference:*');
+  const idxViewer = text.indexOf('/view/');
+  const idxInputMedia = text.indexOf('📥 *Input Media:* 2 Images, 1 PDF');
+  const idxVerify = text.indexOf('⚠️ *Needs Verification (Unclear Handwriting / Image Quality):*');
+  assert.ok(idxProfile >= 0 && idxQuickRef > idxProfile, 'Quick Reference must appear just after Clinical Profile');
+  assert.ok(idxViewer > idxQuickRef && idxInputMedia > idxViewer, 'Interactive Viewer block must follow Quick Reference and precede Input Media');
+  assert.ok(idxVerify > idxInputMedia, 'Needs Verification must follow Input Media');
+
+  // Verify Source Media interactive wording, Details -> Visit site tip, and raw citations kept inside viewer entry
+  assert.ok(text.includes('For verifying the clinical profile manually'));
+  assert.ok(text.includes('Source Media'));
+  assert.ok(text.includes('Details') && text.includes('Visit site'));
+  const storedEntry = [...mediaViewerStore.values()].pop();
+  assert.ok(storedEntry?.profileText.includes('[#1]') && storedEntry?.brief.includes('[#2]'), 'Interactive Viewer must retain full [#N] citations');
+  mediaViewerStore.clear();
 });
 
 console.log('\n--------------------------------------------------');
