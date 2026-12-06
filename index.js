@@ -2843,35 +2843,93 @@ async function connectMongoDB() {
 
 const MIN_WA_WEB_BUILD = 1056491763;
 const SAFE_FALLBACK_WA_VERSION = [2, 3000, 1057597896];
+const WA_VERSION_SESSION_KEY = 'meta_wa_web_version';
+let lastInMemoryWaVersion = [...SAFE_FALLBACK_WA_VERSION];
+
+function isAcceptableWaVersionTuple(ver) {
+  return Array.isArray(ver) && ver.length === 3 && Number(ver[2] || 0) >= MIN_WA_WEB_BUILD;
+}
+
+async function fetchWaVersionDirectFromSw() {
+  const res = await fetch('https://web.whatsapp.com/sw.js');
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const text = await res.text();
+  const match = text.match(/\\?"client_revision\\?":\s*(\d+)/);
+  if (!match?.[1]) throw new Error('client_revision not found');
+  return { version: [2, 3000, Number(match[1])], isLatest: true };
+}
+
+async function loadLastKnownWaVersion(modelOverride = null) {
+  const model = modelOverride || SessionModel;
+  if (!model) return null;
+  try {
+    const doc = await model.findOne({ key: WA_VERSION_SESSION_KEY }).lean();
+    const ver = doc?.value?.version || doc?.value;
+    if (isAcceptableWaVersionTuple(ver)) return ver;
+  } catch (_) {}
+  return null;
+}
+
+async function saveLastKnownWaVersion(version, modelOverride = null) {
+  if (!isAcceptableWaVersionTuple(version)) return false;
+  if (Number(version[2]) > Number(lastInMemoryWaVersion[2] || 0)) {
+    lastInMemoryWaVersion = [...version];
+  }
+  const model = modelOverride || SessionModel;
+  if (!model) return false;
+  try {
+    const existing = await loadLastKnownWaVersion(model);
+    if (existing && Number(existing[2]) >= Number(version[2])) return false;
+    await model.updateOne(
+      { key: WA_VERSION_SESSION_KEY },
+      { $set: { key: WA_VERSION_SESSION_KEY, value: { version: [...version], savedAt: new Date().toISOString() }, updatedAt: new Date() } },
+      { upsert: true }
+    );
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
 async function resolveWhatsAppWebVersion({
   waWebFetcher = fetchLatestWaWebVersion,
+  directSwFetcher = fetchWaVersionDirectFromSw,
   baileysFetcher = fetchLatestBaileysVersion,
+  mongoVersionLoader = loadLastKnownWaVersion,
   timeoutMs = 10000
 } = {}) {
   const isAcceptableVersion = (res) => (
     res &&
     !res.error &&
     res.isLatest !== false &&
-    Array.isArray(res.version) &&
-    res.version.length === 3 &&
-    Number(res.version[2] || 0) >= MIN_WA_WEB_BUILD
+    isAcceptableWaVersionTuple(res.version)
   );
 
   for (const [label, fn] of [
     ['web.whatsapp.com', waWebFetcher],
+    ['web.whatsapp.com-direct', directSwFetcher],
     ['baileys-version', baileysFetcher]
   ]) {
     if (typeof fn !== 'function') continue;
     try {
       const res = await runWithTimeout(() => fn(), timeoutMs, `WA version (${label})`);
       if (isAcceptableVersion(res)) {
+        if (Number(res.version[2]) > Number(lastInMemoryWaVersion[2] || 0)) {
+          lastInMemoryWaVersion = [...res.version];
+        }
         return { version: res.version, source: label };
       }
     } catch (_) {}
   }
 
-  return { version: [...SAFE_FALLBACK_WA_VERSION], source: 'safe-fallback' };
+  try {
+    const mongoVer = typeof mongoVersionLoader === 'function' ? await mongoVersionLoader() : null;
+    if (isAcceptableWaVersionTuple(mongoVer) && Number(mongoVer[2]) >= Number(lastInMemoryWaVersion[2] || 0)) {
+      return { version: [...mongoVer], source: 'mongo-last-known' };
+    }
+  } catch (_) {}
+
+  return { version: [...lastInMemoryWaVersion], source: 'safe-fallback' };
 }
 
 function classifyDisconnectAction(statusCode, loggedOutReason = DisconnectReason?.loggedOut ?? 401) {
@@ -3331,6 +3389,7 @@ async function startBot() {
         decryptFailTimestamps = [];
 
         log('✅', '🎉 CONNECTED TO WHATSAPP!');
+        void saveLastKnownWaVersion(version);
 
         if (authState?.saveCreds) {
           await authState.saveCreds();
@@ -5275,6 +5334,8 @@ export {
   STARTUP_GRACE_PERIOD_S,
   classifyDisconnectAction,
   resolveWhatsAppWebVersion,
+  saveLastKnownWaVersion,
+  loadLastKnownWaVersion,
   SAFE_FALLBACK_WA_VERSION,
   classifyGeminiError,
   modelKeyCooldowns,

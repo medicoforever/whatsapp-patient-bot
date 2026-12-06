@@ -16,6 +16,8 @@ import {
   setMockSock,
   classifyDisconnectAction,
   resolveWhatsAppWebVersion,
+  saveLastKnownWaVersion,
+  loadLastKnownWaVersion,
   SAFE_FALLBACK_WA_VERSION,
   generateGeminiContent,
   setGenerateContentAttemptOverride,
@@ -224,21 +226,50 @@ const res440 = classifyDisconnectAction(440, 401);
 assert.strictEqual(res440.shouldClearSession, false, 'Code 440 must NOT clear session');
 assert.strictEqual(res440.isStreamConflict, true, 'Code 440 must be flagged as stream conflict');
 
-// 7.2 WA Web version resolution must ignore 404/stale baileys-version (e.g. 1043857760) and prefer live web.whatsapp.com or safe floor
+// 7.2 WA Web version resolution must ignore 404/stale baileys-version (e.g. 1043857760) and self-learn from live/Mongo
 const staleBypass = await resolveWhatsAppWebVersion({
   waWebFetcher: async () => ({ version: [2, 3000, 1057597896], isLatest: true }),
-  baileysFetcher: async () => ({ version: [2, 3000, 1043857760], isLatest: false, error: new Error('404') })
+  directSwFetcher: async () => { throw new Error('unused'); },
+  baileysFetcher: async () => ({ version: [2, 3000, 1043857760], isLatest: false, error: new Error('404') }),
+  mongoVersionLoader: async () => null
 });
 assert.deepStrictEqual(staleBypass.version, [2, 3000, 1057597896]);
 assert.strictEqual(staleBypass.source, 'web.whatsapp.com');
 
+const directFallback = await resolveWhatsAppWebVersion({
+  waWebFetcher: async () => { throw new Error('baileys helper failed'); },
+  directSwFetcher: async () => ({ version: [2, 3000, 1060000123], isLatest: true }),
+  baileysFetcher: async () => ({ version: [2, 3000, 1043857760], isLatest: false, error: new Error('404') }),
+  mongoVersionLoader: async () => null
+});
+assert.deepStrictEqual(directFallback.version, [2, 3000, 1060000123]);
+assert.strictEqual(directFallback.source, 'web.whatsapp.com-direct');
+
+const mockSessionStore = new Map();
+const mockSessionModel = {
+  findOne: ({ key }) => ({ lean: async () => mockSessionStore.get(key) || null }),
+  updateOne: async ({ key }, { $set }) => { mockSessionStore.set(key, $set); }
+};
+assert.strictEqual(await saveLastKnownWaVersion([2, 3000, 1061234567], mockSessionModel), true);
+assert.strictEqual(await saveLastKnownWaVersion([2, 3000, 1057000000], mockSessionModel), false, 'Must never downgrade persisted WA Web build');
+
+const mongoFallback = await resolveWhatsAppWebVersion({
+  waWebFetcher: async () => { throw new Error('network down'); },
+  directSwFetcher: async () => { throw new Error('network down'); },
+  baileysFetcher: async () => ({ version: [2, 3000, 1043857760], isLatest: false, error: new Error('404') }),
+  mongoVersionLoader: () => loadLastKnownWaVersion(mockSessionModel)
+});
+assert.deepStrictEqual(mongoFallback.version, [2, 3000, 1061234567]);
+assert.strictEqual(mongoFallback.source, 'mongo-last-known');
+
 const fallbackFloor = await resolveWhatsAppWebVersion({
   waWebFetcher: async () => { throw new Error('network down'); },
-  baileysFetcher: async () => ({ version: [2, 3000, 1043857760], isLatest: false, error: new Error('404') })
+  directSwFetcher: async () => { throw new Error('network down'); },
+  baileysFetcher: async () => ({ version: [2, 3000, 1043857760], isLatest: false, error: new Error('404') }),
+  mongoVersionLoader: async () => null
 });
-assert.deepStrictEqual(fallbackFloor.version, SAFE_FALLBACK_WA_VERSION);
-assert.strictEqual(fallbackFloor.source, 'safe-fallback');
-console.log('  ✅ PASS: Disconnect classifier & WA Web version staleness guard verified.');
+assert.strictEqual(fallbackFloor.version[2] >= SAFE_FALLBACK_WA_VERSION[2], true);
+console.log('  ✅ PASS: Disconnect classifier & self-learning WA Web version guard verified.');
 
 // ----------------------------------------------------
 // Test 8: Owner-Wide Candidate Ranking, Unpaired Cooldown & Commit Deploy Check
