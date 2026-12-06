@@ -1028,7 +1028,7 @@ let lastError = null;
 let mongoConnected = false;
 let authState = null;
 
-let makeWASocket, DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion;
+let makeWASocket, DisconnectReason, downloadMediaMessage, fetchLatestBaileysVersion, fetchLatestWaWebVersion;
 
 
 const DOWNLOAD_MEDIA_TIMEOUT_MS = 45000;
@@ -2783,6 +2783,7 @@ async function loadBaileys() {
     DisconnectReason = baileys.DisconnectReason;
     downloadMediaMessage = baileys.downloadMediaMessage;
     fetchLatestBaileysVersion = baileys.fetchLatestBaileysVersion;
+    fetchLatestWaWebVersion = baileys.fetchLatestWaWebVersion;
 
     log('✅', 'Baileys loaded!');
     return true;
@@ -2838,6 +2839,39 @@ async function connectMongoDB() {
     mongoConnected = false;
     return false;
   }
+}
+
+const MIN_WA_WEB_BUILD = 1056491763;
+const SAFE_FALLBACK_WA_VERSION = [2, 3000, 1057597896];
+
+async function resolveWhatsAppWebVersion({
+  waWebFetcher = fetchLatestWaWebVersion,
+  baileysFetcher = fetchLatestBaileysVersion,
+  timeoutMs = 10000
+} = {}) {
+  const isAcceptableVersion = (res) => (
+    res &&
+    !res.error &&
+    res.isLatest !== false &&
+    Array.isArray(res.version) &&
+    res.version.length === 3 &&
+    Number(res.version[2] || 0) >= MIN_WA_WEB_BUILD
+  );
+
+  for (const [label, fn] of [
+    ['web.whatsapp.com', waWebFetcher],
+    ['baileys-version', baileysFetcher]
+  ]) {
+    if (typeof fn !== 'function') continue;
+    try {
+      const res = await runWithTimeout(() => fn(), timeoutMs, `WA version (${label})`);
+      if (isAcceptableVersion(res)) {
+        return { version: res.version, source: label };
+      }
+    } catch (_) {}
+  }
+
+  return { version: [...SAFE_FALLBACK_WA_VERSION], source: 'safe-fallback' };
 }
 
 function classifyDisconnectAction(statusCode, loggedOutReason = DisconnectReason?.loggedOut ?? 401) {
@@ -3071,18 +3105,8 @@ async function startBot() {
 
     authState = { state, saveCreds, flushNow, clearAll, clearSessionKeys };
 
-    let version;
-    try {
-      const v = await Promise.race([
-        fetchLatestBaileysVersion(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('WA version fetch timed out')), 10000))
-      ]);
-      version = v.version;
-      log('📱', `Using WA version: ${version.join('.')}`);
-    } catch (e) {
-      version = [2, 3000, 1056491763];
-      log('⚠️', `Using fallback WA version (${e.message})`);
-    }
+    const { version, source: versionSource } = await resolveWhatsAppWebVersion();
+    log('📱', `Using WA version: ${version.join('.')} (${versionSource})`);
 
     botStatus = 'Connecting...';
 
@@ -5250,6 +5274,8 @@ export {
   isProductionEnv,
   STARTUP_GRACE_PERIOD_S,
   classifyDisconnectAction,
+  resolveWhatsAppWebVersion,
+  SAFE_FALLBACK_WA_VERSION,
   classifyGeminiError,
   modelKeyCooldowns,
   setGenerateContentAttemptOverride,

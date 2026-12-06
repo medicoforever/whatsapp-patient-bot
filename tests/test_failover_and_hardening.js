@@ -15,6 +15,8 @@ import {
   safeSendMessage,
   setMockSock,
   classifyDisconnectAction,
+  resolveWhatsAppWebVersion,
+  SAFE_FALLBACK_WA_VERSION,
   generateGeminiContent,
   setGenerateContentAttemptOverride,
   modelKeyCooldowns,
@@ -221,7 +223,22 @@ assert.strictEqual(res401.shouldClearSession, true, 'Code 401 / loggedOut must c
 const res440 = classifyDisconnectAction(440, 401);
 assert.strictEqual(res440.shouldClearSession, false, 'Code 440 must NOT clear session');
 assert.strictEqual(res440.isStreamConflict, true, 'Code 440 must be flagged as stream conflict');
-console.log('  ✅ PASS: Disconnect classifier preserves session on 405 and 440, wipes only on 401/loggedOut.');
+
+// 7.2 WA Web version resolution must ignore 404/stale baileys-version (e.g. 1043857760) and prefer live web.whatsapp.com or safe floor
+const staleBypass = await resolveWhatsAppWebVersion({
+  waWebFetcher: async () => ({ version: [2, 3000, 1057597896], isLatest: true }),
+  baileysFetcher: async () => ({ version: [2, 3000, 1043857760], isLatest: false, error: new Error('404') })
+});
+assert.deepStrictEqual(staleBypass.version, [2, 3000, 1057597896]);
+assert.strictEqual(staleBypass.source, 'web.whatsapp.com');
+
+const fallbackFloor = await resolveWhatsAppWebVersion({
+  waWebFetcher: async () => { throw new Error('network down'); },
+  baileysFetcher: async () => ({ version: [2, 3000, 1043857760], isLatest: false, error: new Error('404') })
+});
+assert.deepStrictEqual(fallbackFloor.version, SAFE_FALLBACK_WA_VERSION);
+assert.strictEqual(fallbackFloor.source, 'safe-fallback');
+console.log('  ✅ PASS: Disconnect classifier & WA Web version staleness guard verified.');
 
 // ----------------------------------------------------
 // Test 8: Owner-Wide Candidate Ranking, Unpaired Cooldown & Commit Deploy Check
