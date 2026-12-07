@@ -30,16 +30,6 @@ const getApiKeys = () => {
   return parsed.filter(k => !BLOCKED_LEGACY_KEY_HASHES.has(crypto.createHash('sha256').update(k).digest('hex')));
 };
 
-// ======================================================================
-// 🟢 NEW CONFIGURATION AREA
-// ======================================================================
-
-const SECONDARY_SYSTEM_INSTRUCTION = `You are an expert radiologist. When you receive a context, it is mostly about a patient and sometimes they might have been advised with any imaging modality. You analyse that info and then advise regarding that as an expert radiologist what to be seen in that specific imaging modality for that specific patient including various hypothetical imaging findings from common to less common for that patient condition in that specific imaging modality. suppose of you cant indentify thr specific imaging modality in thr given context, you yourself choose the appropriate imaging modality based on the specific conditions context`;
-
-const SECONDARY_TRIGGER_PROMPT = `Here is the Clinical Profile generated from the patient's reports. Please analyze this profile according to your system instructions and provide the final output.`;
-
-// ======================================================================
-
 function isAllowedGeminiModel(modelName) {
   if (!modelName || typeof modelName !== 'string') return false;
   const lower = modelName.trim().toLowerCase();
@@ -81,13 +71,8 @@ const CONFIG = {
   },
 
   MEDIA_VIEWER_EXPIRY_MS: 48 * 60 * 60 * 1000, // 48 hours
-  MEDIA_TIMEOUT_MS: 300000, // 5 minutes (Standard users)
+  DM_PROCESS_DELAY_MS: 60000, // 60 seconds (Direct Messages)
   AUTO_PROCESS_DELAY_MS: 60000, // 60 seconds (Auto-groups)
-
-  // 🔧 Context retention: 12 hours
-  CONTEXT_RETENTION_MS: 12 * 60 * 60 * 1000, // 12 hours
-  MAX_STORED_CONTEXTS: 20,
-  COMMANDS: ['.', '.1', '.2', '.3', '..', '..1', '..2', '..3', 'help', '?', 'clear', 'status'],
   TYPING_DELAY_MIN: 3000,
   TYPING_DELAY_MAX: 6000,
   SUPPORTED_AUDIO_MIMES: [
@@ -163,29 +148,7 @@ Rules for the JSON line:
 - sex: Extract patient sex/gender from the content. Use "M" for male, "F" for female. If not found, use "unknown".
 - study: The imaging study that is currently indicated/requested (e.g., "CT Thorax", "MRI Brain", "USG Abdomen"). If not obvious from the content, use "Not mentioned".
 - brief: A very short clinical summary using medical abbreviations. When multiple input files are labeled ([File #1], [File #2], etc.), cite the source file number(s) concisely after each clinical phrase/clause using [#1], [#2] (omit [#N] tags if only 1 file is provided). Example: "H/o fever and cough for 4 days [#1], SOB for 2 days [#1], K/c/o ILD [#2], Now scan done to r/o infective exacerbation [#1, #3]" or "C/o Giddiness for 15 days [#1], slurred speech for 5 days [#1, #2], Right upper limb weakness for 2 days [#2], K/c/o HTN/DM [#3], Now scan done to r/o cerebellar infarct [#3]"
-- illegible_fields: JSON array flagging EVERY part of ANY file where reading certainty is below 100% — whether due to unclear/messy/faint/overwritten handwriting anywhere (even on a sharp photo) OR poor/blurry/cropped image quality (even on printed text). State the affected term/section cleanly, brief alternatives or reason (e.g. "unclear handwriting", "blurry photo"), and the [#N] file number if >1 file is present. Return [] ONLY when all provided content is clearly legible and unambiguous.
-
-
-**MODE 2: FOLLOW-UP INTERACTION**
-When a user replies to a previously generated Clinical Profile, you should:
-
-1. If the user ASKS A QUESTION (e.g., "What does this mean?", "Can you explain the findings?", "What is hepatomegaly?", "Is this serious?"):
-   - Answer the question directly and helpfully based on the Clinical Profile and the original medical content
-   - Provide clear, understandable explanations
-   - If appropriate, explain medical terms in simple language
-   - Be informative but remind that this is AI analysis, not medical advice
-
-2. If the user PROVIDES ADDITIONAL CONTEXT or CORRECTIONS (e.g., "The patient also has diabetes", "There was another report showing..."):
-   - Incorporate the new information into the Clinical Profile
-   - Generate an UPDATED Clinical Profile following the same format rules as MODE 1
-   - Also include the updated <<JSON>> line
-
-3. If the user sends ADDITIONAL FILES in the reply:
-   - Analyze the new files along with the original context
-   - Generate an UPDATED Clinical Profile that includes information from all files
-   - Also include the updated <<JSON>> line
-
-IMPORTANT: Always identify whether the user is asking a question or providing additional information, and respond appropriately.`
+- illegible_fields: JSON array flagging EVERY part of ANY file where reading certainty is below 100% — whether due to unclear/messy/faint/overwritten handwriting anywhere (even on a sharp photo) OR poor/blurry/cropped image quality (even on printed text). State the affected term/section cleanly, brief alternatives or reason (e.g. "unclear handwriting", "blurry photo"), and the [#N] file number if >1 file is present. Return [] ONLY when all provided content is clearly legible and unambiguous.`
 };
 
 // ======================================================================
@@ -606,39 +569,6 @@ function getFileType(mimeType, fileName) {
   return 'unknown';
 }
 
-function isQuestion(text) {
-  if (!text) return false;
-  const lowerText = text.toLowerCase().trim();
-
-  if (lowerText.endsWith('?')) return true;
-
-  const questionStarters = [
-    'what', 'why', 'how', 'when', 'where', 'who', 'which', 'whose', 'whom',
-    'is ', 'are ', 'was ', 'were ', 'do ', 'does ', 'did ', 'will ', 'would ',
-    'can ', 'could ', 'should ', 'shall ', 'may ', 'might ', 'have ', 'has ',
-    'explain', 'tell me', 'describe', 'clarify', 'elaborate', 'meaning of',
-    'what\'s', 'what is', 'what are', 'what does', 'what do',
-    'is this', 'is it', 'is there', 'are there', 'does this', 'does it'
-  ];
-
-  for (const starter of questionStarters) {
-    if (lowerText.startsWith(starter)) return true;
-  }
-
-  const questionPhrases = [
-    'what does', 'what is', 'what are', 'can you explain', 'could you explain',
-    'please explain', 'i don\'t understand', 'what about', 'how about',
-    'is it', 'are they', 'does it mean', 'does this mean', 'mean by',
-    'significance of', 'implications of', 'serious', 'normal', 'abnormal'
-  ];
-
-  for (const phrase of questionPhrases) {
-    if (lowerText.includes(phrase)) return true;
-  }
-
-  return false;
-}
-
 const sessionSchema = new mongoose.Schema({
   key: { type: String, required: true, unique: true },
   value: { type: mongoose.Schema.Types.Mixed, required: true },
@@ -988,7 +918,6 @@ async function useMongoDBAuthState() {
 
 const chatMediaBuffers = new Map();
 const chatTimeouts = new Map();
-const chatContexts = new Map();
 const botMessageIds = new Map();
 
 // ======================================================================
@@ -1269,8 +1198,65 @@ function groupMediaSmartly(mediaFiles) {
   return batches;
 }
 
+function isSourceGroupChat(chatId) {
+  return Boolean(chatId && (chatId === CONFIG.GROUPS.CT_SOURCE || chatId === CONFIG.GROUPS.MRI_SOURCE));
+}
+
+function resolveTargetGroupForChat(chatId) {
+  if (!chatId) return null;
+  if (chatId === CONFIG.GROUPS.CT_SOURCE || chatId === CONFIG.GROUPS.CT_TARGET) {
+    return CONFIG.GROUPS.CT_TARGET || null;
+  }
+  if (chatId === CONFIG.GROUPS.MRI_SOURCE || chatId === CONFIG.GROUPS.MRI_TARGET) {
+    return CONFIG.GROUPS.MRI_TARGET || null;
+  }
+  return null;
+}
+
+async function flushUserBufferAndProcess(chatId, senderId, senderName) {
+  const isCTGroup = chatId === CONFIG.GROUPS.CT_SOURCE || chatId === CONFIG.GROUPS.CT_TARGET;
+  const isMRIGroup = chatId === CONFIG.GROUPS.MRI_SOURCE || chatId === CONFIG.GROUPS.MRI_TARGET;
+  const isAutoGroup = isCTGroup || isMRIGroup;
+  const isDM = chatId && !chatId.endsWith('@g.us') && chatId !== 'status@broadcast';
+
+  const mediaFiles = await clearUserBuffer(chatId, senderId);
+  if (mediaFiles.length === 0) return;
+
+  let targetChatId = null;
+  if (isAutoGroup) {
+    targetChatId = resolveTargetGroupForChat(chatId);
+    if (!targetChatId) {
+      log('⚠️', 'Target group not configured for this source!');
+      return;
+    }
+    log('⏱️', `Auto-processing ${mediaFiles.length} item(s) from Auto Group (${isCTGroup ? 'CT' : 'MRI'})`);
+  } else if (isDM) {
+    log('⏱️', `Auto-processing ${mediaFiles.length} item(s) from Direct Message (...${getShortSenderId(senderId)})`);
+  } else {
+    log('🔇', `Skipped buffered items in non-monitored group ${chatId}`);
+    return;
+  }
+
+  const batches = groupMediaSmartly(mediaFiles);
+  if (batches.length > 1) {
+    log('🔀', `Detected ${batches.length} distinct patient contexts. Processing separately.`);
+  }
+
+  for (let i = 0; i < batches.length; i++) {
+    const batch = batches[i];
+    if (batch.length === 0) continue;
+
+    log('▶️', `Processing Batch ${i + 1}/${batches.length} (${batch.length} files)`);
+    await processMedia(getActiveSock(), chatId, batch, senderId, senderName, 3, targetChatId);
+
+    if (i < batches.length - 1) {
+      await new Promise(r => setTimeout(r, 2000));
+    }
+  }
+}
+
 // ======================================================================
-// 🔄 UPDATED TIMEOUT LOGIC (Includes Smart Batching & Target Groups)
+// 🔄 UPDATED TIMEOUT LOGIC (Auto-Debounce for Groups & Direct Messages)
 // ======================================================================
 function resetUserTimeout(chatId, senderId, senderName) {
   if (!chatTimeouts.has(chatId)) {
@@ -1282,53 +1268,13 @@ function resetUserTimeout(chatId, senderId, senderName) {
     clearTimeout(chatTimeoutMap.get(senderId));
   }
 
-  const isCTGroup = chatId === CONFIG.GROUPS.CT_SOURCE || chatId === CONFIG.GROUPS.CT_TARGET;
-  const isMRIGroup = chatId === CONFIG.GROUPS.MRI_SOURCE || chatId === CONFIG.GROUPS.MRI_TARGET;
-  const isAutoGroup = isCTGroup || isMRIGroup;
-
-  const delay = isAutoGroup ? CONFIG.AUTO_PROCESS_DELAY_MS : CONFIG.MEDIA_TIMEOUT_MS;
-
+  const isAutoGroup = Boolean(resolveTargetGroupForChat(chatId));
+  const delay = isAutoGroup ? CONFIG.AUTO_PROCESS_DELAY_MS : CONFIG.DM_PROCESS_DELAY_MS;
   const shortId = getShortSenderId(senderId);
 
   const timeoutCallback = async () => {
     try {
-      if (isAutoGroup) {
-        const mediaFiles = await clearUserBuffer(chatId, senderId);
-        if (mediaFiles.length > 0) {
-          log('⏱️', `Auto-processing ${mediaFiles.length} item(s) from Auto Group (${isCTGroup ? 'CT' : 'MRI'})`);
-
-          const targetChatId = isCTGroup ? CONFIG.GROUPS.CT_TARGET : CONFIG.GROUPS.MRI_TARGET;
-
-          if (targetChatId) {
-            const batches = groupMediaSmartly(mediaFiles);
-
-            if (batches.length > 1) {
-              log('🔀', `Detected ${batches.length} distinct patient contexts. Processing separately.`);
-            }
-
-            for (let i = 0; i < batches.length; i++) {
-              const batch = batches[i];
-              if (batch.length === 0) continue;
-
-              log('▶️', `Processing Batch ${i+1}/${batches.length} (${batch.length} files)`);
-
-              await processMedia(getActiveSock(), chatId, batch, false, null, senderId, senderName, null, 3, false, targetChatId);
-
-              if (i < batches.length - 1) {
-                await new Promise(r => setTimeout(r, 2000));
-              }
-            }
-
-          } else {
-            log('⚠️', 'Target group not configured for this source!');
-          }
-        }
-      } else {
-        const clearedItems = await clearUserBuffer(chatId, senderId);
-        if (clearedItems.length > 0) {
-          log('⏰', `Auto-cleared ${clearedItems.length} item(s) for user ...${shortId} after timeout`);
-        }
-      }
+      await flushUserBufferAndProcess(chatId, senderId, senderName);
     } catch (err) {
       log('❌', `Auto-processing error for user ...${shortId} in ${chatId}: ${err.message}`);
     } finally {
@@ -1347,80 +1293,6 @@ function clearUserTimeout(chatId, senderId) {
       chatTimeoutMap.delete(senderId);
     }
   }
-}
-
-const MAX_TOTAL_STORED_CONTEXTS = 40;
-
-function storeContext(chatId, messageId, mediaFiles, response, senderId) {
-  if (!chatContexts.has(chatId)) {
-    chatContexts.set(chatId, new Map());
-  }
-
-  const contexts = chatContexts.get(chatId);
-
-  if (contexts.size >= CONFIG.MAX_STORED_CONTEXTS) {
-    const entries = Array.from(contexts.entries());
-    entries.sort((a, b) => a[1].timestamp - b[1].timestamp);
-    const toRemove = entries.slice(0, entries.length - CONFIG.MAX_STORED_CONTEXTS + 1);
-    toRemove.forEach(([key]) => contexts.delete(key));
-  }
-
-  // Enforce global chatContexts bound across all chats to protect 512MB RAM
-  let totalStored = 0;
-  for (const map of chatContexts.values()) totalStored += map.size;
-  while (totalStored >= MAX_TOTAL_STORED_CONTEXTS) {
-    let oldestChat = null;
-    let oldestMsgId = null;
-    let oldestTs = Infinity;
-    for (const [cId, map] of chatContexts.entries()) {
-      for (const [mId, val] of map.entries()) {
-        if ((val.timestamp || 0) < oldestTs) {
-          oldestTs = val.timestamp || 0;
-          oldestChat = cId;
-          oldestMsgId = mId;
-        }
-      }
-    }
-    if (!oldestChat || !oldestMsgId) break;
-    chatContexts.get(oldestChat).delete(oldestMsgId);
-    if (chatContexts.get(oldestChat).size === 0) chatContexts.delete(oldestChat);
-    totalStored--;
-  }
-
-  contexts.set(messageId, {
-    mediaFiles: mediaFiles,
-    response: response,
-    timestamp: Date.now(),
-    senderId: senderId
-  });
-
-  log('💾', `Stored context for message ${messageId.substring(0, 8)}...`);
-
-  setTimeout(() => {
-    if (chatContexts.has(chatId)) {
-      const ctx = chatContexts.get(chatId);
-      if (ctx.has(messageId)) {
-        ctx.delete(messageId);
-        if (ctx.size === 0) chatContexts.delete(chatId);
-        log('🧹', `Cleaned up old context ${messageId.substring(0, 8)}...`);
-      }
-    }
-  }, CONFIG.CONTEXT_RETENTION_MS).unref?.();
-}
-
-function getStoredContext(chatId, messageId) {
-  if (!chatContexts.has(chatId)) return null;
-  const contexts = chatContexts.get(chatId);
-  if (!contexts.has(messageId)) return null;
-
-  const context = contexts.get(messageId);
-
-  if (Date.now() - context.timestamp > CONFIG.CONTEXT_RETENTION_MS) {
-    contexts.delete(messageId);
-    return null;
-  }
-
-  return context;
 }
 
 function trackBotMessage(chatId, messageId) {
@@ -2393,18 +2265,12 @@ app.get('/', async (req, res) => {
             <div class="info-box">
                 <h3>✨ Features:</h3>
                 <p>
-                    <strong>🌍 Public Access:</strong> Works in any chat/group.<br>
-                    <strong>🔄 Auto-Groups:</strong> Monitored CT/MRI groups active.<br>
-                    <strong>🎥 Smart Video:</strong><br>
-                    - Send <strong>.</strong> for Smart 3 FPS (Best for fast flipping)<br>
-                    - Send <strong>.2</strong> for Smart 2 FPS<br>
-                    - Send <strong>.1</strong> for Smart 1 FPS<br>
-                    <strong>🧠 Secondary Analysis:</strong><br>
-                    - Send <strong>..</strong> (double dot) for Chained Analysis<br>
-                    <strong>📥 Input Media Summary:</strong> Code-verified input count included in each report<br>
-                    <strong>🔗 Source Viewer:</strong> Each response has a 12h media link<br>
-                    <strong>🔧 Auto-Heal:</strong> Signal session key auto-repair active<br>
-                    <strong>↩️ Reply:</strong> Reply to bot to ask questions.
+                    <strong>💬 Direct Messages:</strong> Buffers incoming files/notes for 60s, then auto-replies with the Clinical Profile.<br>
+                    <strong>🔄 Auto-Groups:</strong> Silently monitors CT/MRI source groups (60s batching) ➔ posts to target groups.<br>
+                    <strong>🔀 Smart Batching:</strong> Splits distinct patient cases automatically.<br>
+                    <strong>📥 Input Media Summary:</strong> Code-verified input count included in each report.<br>
+                    <strong>🔗 Source Viewer:</strong> 48h hybrid RAM + MongoDB interactive viewer.<br>
+                    <strong>🔧 Auto-Heal:</strong> Signal session key auto-repair active.
                 </p>
             </div>
     `;
@@ -3435,16 +3301,12 @@ async function startBot() {
           }
 
           // 2. If sent from the human user's linked phone:
-          const isSourceGroup = chatId === CONFIG.GROUPS.CT_SOURCE || chatId === CONFIG.GROUPS.MRI_SOURCE;
+          const isSourceGroup = isSourceGroupChat(chatId);
           const isSelf = isSelfChat(chatId);
-          const hasBotReply = Boolean(
-            msg.message?.extendedTextMessage?.contextInfo?.stanzaId &&
-            isBotMessage(chatId, msg.message.extendedTextMessage.contextInfo.stanzaId)
-          );
 
-          // Allow: self-chat ("Message Yourself"), monitored source groups, or replies to bot messages.
-          // Skip other external outgoing chats to avoid interfering with personal conversations.
-          if (!isSelf && !isSourceGroup && !hasBotReply) {
+          // Allow ONLY self-chat ("Message Yourself") or monitored source groups.
+          // Skip all other external outgoing chats to avoid interfering with personal conversations.
+          if (!isSelf && !isSourceGroup) {
             log('ℹ️', `Skipped outgoing human message in non-monitored chat ${chatId} (${msgId ? msgId.substring(0, 8) : 'unknown'})`);
             recordIncomingMessage({ msgId, chatId, senderId, fromMe: true, decision: 'ignored_outgoing_external_chat' });
             continue;
@@ -3819,36 +3681,6 @@ async function handleMessage(sock, msg) {
     decision: `handled_${messageType}`
   });
 
-  let quotedMessageId = null;
-  let contextInfo = null;
-
-  if (messageType === 'extendedTextMessage') {
-    contextInfo = content.extendedTextMessage?.contextInfo;
-  } else if (messageType === 'imageMessage') {
-    contextInfo = content.imageMessage?.contextInfo;
-  } else if (messageType === 'documentMessage') {
-    contextInfo = content.documentMessage?.contextInfo;
-  } else if (messageType === 'audioMessage') {
-    contextInfo = content.audioMessage?.contextInfo;
-  } else if (messageType === 'videoMessage') {
-    contextInfo = content.videoMessage?.contextInfo;
-  }
-
-  if (contextInfo?.stanzaId) {
-    quotedMessageId = contextInfo.stanzaId;
-
-    if (isBotMessage(chatId, quotedMessageId)) {
-      if (isSourceGroup) {
-        log('🔇', `Ignoring reply-to-bot in source group from ${senderName} (...${shortId})`);
-        return;
-      }
-      log('↩️', `Reply to bot from ${senderName} (...${shortId})`);
-
-      await handleReplyToBot(sock, msg, chatId, quotedMessageId, senderId, senderName, messageType, content);
-      return;
-    }
-  }
-
   if (messageType === 'imageMessage') {
     log('📷', `Image from ${senderName} (...${shortId})`);
 
@@ -4021,433 +3853,39 @@ async function handleMessage(sock, msg) {
 
     if (!text) return;
 
-    // 📝 SOURCE GROUP: We ALLOW text messages here so that patient names (e.g. "Paruvatham")
-    // sent as separate messages or replies are buffered alongside their images!
-    if (isSourceGroup) {
-      log('📝', `Buffering text "${text.substring(0, 20)}..." in source group from ${senderName} (...${shortId})`);
-      // We do NOT return here. We let it fall through to be added to the buffer.
-    }
-
-    // 🔇 TARGET GROUP: Ignore plain text to avoid processing random chatter, but allow commands
+    // 🔇 TARGET GROUP: Ignore plain text chatter completely
     if (isTargetGroup) {
-      const lowerText = text.toLowerCase().trim();
-      const isCommand = CONFIG.COMMANDS.includes(lowerText) || /^(\.|\.\.|help|\?|clear|status)$/.test(lowerText);
-      if (!isCommand) {
-        log('🔇', `Ignoring plain text "${text.substring(0, 20)}" in target group from ${senderName} (...${shortId})`);
-        return;
-      }
-    }
-
-    // CHECK FOR TRIGGERS
-
-    const isPrimaryTrigger = /^(\.|(\.[1-3]))$/.test(text);
-    const isSecondaryTrigger = /^(\.\.|(\.\.[1-3]))$/.test(text);
-
-    if (isPrimaryTrigger || isSecondaryTrigger) {
-      log('🔔', `Trigger command "${text}" from ${senderName} (...${shortId})`);
-
-      // 🚫 NEW: Reject trigger commands in groups
-      if (isGroup) {
-        log('🔇', `Rejecting trigger command in group from ${senderName} (...${shortId})`);
-        await safeSendMessage(sock, chatId, {
-          text: `ℹ️ @${senderId.split('@')[0]}, the *${text}* command only works in my Direct Messages. Please message me privately to generate clinical profiles!`,
-          mentions: [senderId]
-        });
-        return;
-      }
-
-      await new Promise(r => setTimeout(r, 1000));
-
-      const userBufferCount = await getUserBufferCount(chatId, senderId);
-
-      if (userBufferCount > 0) {
-        clearUserTimeout(chatId, senderId);
-        const mediaFiles = await clearUserBuffer(chatId, senderId);
-
-        const lastChar = text.slice(-1);
-        let targetFps = 3;
-        if (!isNaN(parseInt(lastChar))) {
-          targetFps = parseInt(lastChar);
-        }
-
-        const batches = groupMediaSmartly(mediaFiles);
-
-        if (batches.length > 1) {
-          log('🔀', `Manual Trigger: Detected ${batches.length} distinct patient contexts.`);
-        }
-
-        for (let i = 0; i < batches.length; i++) {
-          const batch = batches[i];
-          if (batch.length === 0) continue;
-
-          const modeLabel = isSecondaryTrigger ? 'SECONDARY/CHAINED' : 'PRIMARY';
-          log('🤖', `Processing Batch ${i+1}/${batches.length} (${batch.length} items) with FPS=${targetFps}. Mode: ${modeLabel}`);
-
-          await processMedia(sock, chatId, batch, false, null, senderId, senderName, null, targetFps, isSecondaryTrigger);
-
-          if (i < batches.length - 1) {
-            await new Promise(r => setTimeout(r, 2000));
-          }
-        }
-
-      } else {
-        await safeSendMessage(sock, chatId, {
-          text: `ℹ️ @${senderId.split('@')[0]}, you have no files buffered.\n\nSend files first, then send *.* (Standard) or *..* (Secondary Analysis).\nAdd numbers for video speed (e.g. .2 or ..2)\n\n💡 _Or reply to my previous response to ask questions!_`,
-          mentions: [senderId]
-        });
-      }
-    }
-    else if (text.toLowerCase() === 'help' || text === '?') {
-      await safeSendMessage(sock, chatId, {
-        text: `🏥 *Clinical Profile Bot*\n\n*Universal Mode Active*\nI work in this chat and any group I'm added to!\n\n*Supported Files:*\n📷 Images, 📄 PDFs, 🎤 Voice, 🎵 Audio, 🎬 Video\n\n*Commands:*\n• *.* - Standard Clinical Profile (Smart 3 FPS)\n• *..* - Secondary Chained Analysis (Profile + Advice)\n• *.1 / ..1* - Process with Smart 1 FPS\n• *.2 / ..2* - Process with Smart 2 FPS\n• *clear* - Clear buffer\n• *status* - Check status\n\n*Reply Feature:*\nReply to my messages to ask questions or provide corrections!\n\n*📥 Input Media Summary:*\nEach generated report confirms the exact count and type of media received.`
-      });
-    }
-    else if (text.toLowerCase() === 'clear') {
-      const userItems = await clearUserBuffer(chatId, senderId);
-      clearUserTimeout(chatId, senderId);
-
-      if (userItems.length > 0) {
-        const counts = { images: 0, pdfs: 0, audio: 0, video: 0, texts: 0 };
-        userItems.forEach(m => {
-          if (m.type === 'image') counts.images++;
-          else if (m.type === 'pdf') counts.pdfs++;
-          else if (m.type === 'audio' || m.type === 'voice') counts.audio++;
-          else if (m.type === 'video') counts.video++;
-          else if (m.type === 'text') counts.texts++;
-        });
-
-        await safeSendMessage(sock, chatId, {
-          text: `🗑 @${senderId.split('@')[0]}, cleared your buffer:\n📷 ${counts.images} image(s)\n📄 ${counts.pdfs} PDF(s)\n🎵 ${counts.audio} audio\n🎬 ${counts.video} video(s)\n💬 ${counts.texts} text(s)`,
-          mentions: [senderId]
-        });
-      } else {
-        await safeSendMessage(sock, chatId, {
-          text: `ℹ️ @${senderId.split('@')[0]}, your buffer is empty.`,
-          mentions: [senderId]
-        });
-      }
-    }
-    else if (text.toLowerCase() === 'ping') {
-      log('🟢', `Ping received from ...${shortId}`);
-      console.log("PING MSG KEY:", JSON.stringify(msg.key, null, 2));
-      console.log("PING MSG SENDER INFO:", msg.pushName, senderId, chatId);
-      try {
-        await safeSendMessage(sock, chatId, { text: 'pong' }, { quoted: msg });
-        log('🟢', `Pong sent successfully to ...${shortId}`);
-      } catch (err) {
-        log('❌', `Pong failed: ${err.message}`);
-      }
+      log('🔇', `Ignoring plain text "${text.substring(0, 20)}" in target group from ${senderName} (...${shortId})`);
       return;
     }
-    else if (text.toLowerCase() === 'status') {
-      const stats = await getTotalBufferStats(chatId);
-      const userCount = await getUserBufferCount(chatId, senderId);
-      const storedContexts = chatContexts.has(chatId) ? chatContexts.get(chatId).size : 0;
 
-      await safeSendMessage(sock, chatId, {
-        text: `📊 *Status*\n\n*Your Buffer:* ${userCount} item(s)\n\n*Chat Total:*\n👥 Active users: ${stats.users}\n📷 Images: ${stats.images}\n📄 PDFs: ${stats.pdfs}\n🎵 Audio: ${stats.audio}\n🎬 Video: ${stats.video}\n💬 Texts: ${stats.texts}\n━━━━━━━━━━\n📦 Total buffered: ${stats.total}\n🧠 Stored contexts: ${storedContexts}\n✅ Processed: ${processedCount}\n🗄 MongoDB: ${mongoConnected ? 'Connected' : 'Not connected'}\n🔑 API Keys: ${CONFIG.API_KEYS.length} available\n🔧 Decrypt Fails (1min): ${decryptFailTimestamps.length}/${CONFIG.DECRYPT_FAIL_THRESHOLD}\n⏳ Pending Retries: ${pendingEmptyMessages.size}`
-      });
+    // 🔇 Ignore standalone legacy dot tokens (e.g., '.', '..') quietly without replying or triggering AI
+    if (/^\.{1,2}[1-3]?$/.test(text)) {
+      log('🔇', `Ignoring standalone dot text "${text}" from ...${shortId}`);
+      return;
     }
-    else {
+
+    // 📝 SOURCE GROUP or DM: Buffer clinical text alongside any media and auto-process after debounce wait
+    if (isSourceGroup) {
+      log('📝', `Buffering text "${text.substring(0, 20)}..." in source group from ${senderName} (...${shortId})`);
+    } else {
       log('💬', `Text from ${senderName} (...${shortId}): "${text.substring(0, 50)}${text.length > 50 ? '...' : ''}"`);
-
-      const count = await addToUserBuffer(chatId, senderId, {
-        type: 'text',
-        content: text,
-        sender: senderName,
-        timestamp: Date.now()
-      });
-
-      log('📦', `Buffer for ...${shortId}: ${count} item(s)`);
-      resetUserTimeout(chatId, senderId, senderName);
     }
+
+    const count = await addToUserBuffer(chatId, senderId, {
+      type: 'text',
+      content: text,
+      sender: senderName,
+      timestamp: Date.now()
+    });
+
+    log('📦', `Buffer for ...${shortId}: ${count} item(s)`);
+    resetUserTimeout(chatId, senderId, senderName);
   }
   else {
     // Log unhandled message types to debug "missed" images (e.g. albums, new WhatsApp features)
     log('❓', `Unhandled messageType "${messageType}" from ${senderName} (...${shortId}). Full message: ${JSON.stringify(Object.keys(content))}`);
   }
-}
-
-async function handleReplyToBot(sock, msg, chatId, quotedMessageId, senderId, senderName, messageType, content) {
-  const storedContext = getStoredContext(chatId, quotedMessageId);
-  const shortId = getShortSenderId(senderId);
-  const isGroup = chatId.endsWith('@g.us');
-
-  if (!storedContext) {
-    // 🔧 FIX #1: Updated expiry message from "30 min limit" to "12 hour limit"
-    log('⚠️', `Context expired for ...${shortId}`);
-    await safeSendMessage(sock, chatId, {
-      text: `⏰ @${senderId.split('@')[0]}, that context has expired (12 hour limit).\n\nPlease send new files and use "." to process.`,
-      mentions: [senderId]
-    });
-    return;
-  }
-
-  // ======================================================================
-  // 🆕 GROUP CHAT REPLY: Exclusively use source media + user text, NO system instruction
-  // ======================================================================
-  if (isGroup) {
-    // Extract user's question text
-    let userQuestion = '';
-
-    if (messageType === 'conversation') {
-      userQuestion = (content.conversation || '').trim();
-    } else if (messageType === 'extendedTextMessage') {
-      userQuestion = (content.extendedTextMessage?.text || '').trim();
-    }
-
-    if (!userQuestion) {
-      await safeSendMessage(sock, chatId, {
-        text: `ℹ️ @${senderId.split('@')[0]}, please type your question as text when replying to the message.`,
-        mentions: [senderId]
-      });
-      return;
-    }
-
-    log('💬', `Group reply-question from ...${shortId}: "${userQuestion.substring(0, 80)}..."`);
-
-    // Build content parts from the ORIGINAL source documents
-    const sourceMedia = storedContext.mediaFiles;
-    const contentParts = [];
-
-    for (const media of sourceMedia) {
-      if (media.data && media.mimeType && (media.type === 'image' || media.type === 'pdf' || media.type === 'audio' || media.type === 'voice' || media.type === 'video')) {
-        if (media.type === 'image') {
-          const opt = await optimizeImageForAi(media.data, media.mimeType);
-          contentParts.push({
-            inlineData: {
-              data: opt.data,
-              mimeType: opt.mimeType
-            }
-          });
-        } else {
-          contentParts.push({
-            inlineData: {
-              data: media.data,
-              mimeType: media.mimeType
-            }
-          });
-        }
-      }
-    }
-
-    // EXCLUSIVELY: source documents as inline data + user's question as text — NO system instruction
-    const requestContent = contentParts.length > 0
-      ? [userQuestion, ...contentParts]
-      : [userQuestion];
-
-    try {
-      log('🔄', `Group reply (NO system instruction): Sending ${contentParts.length} source doc(s) + question to model for ...${shortId}`);
-
-      // Call Gemini with NO system instruction (null)
-      const responseText = await generateGeminiContent(requestContent, null);
-
-      let finalText = responseText.length <= 60000
-        ? responseText
-        : responseText.substring(0, 60000) + '\n\n_(truncated)_';
-
-      // Add the group reply footer
-      finalText += GROUP_REPLY_FOOTER;
-
-      const sentMessage = await safeSendMessage(sock, chatId, {
-        text: finalText,
-        mentions: [senderId]
-      });
-
-      if (sentMessage?.key?.id) {
-        const messageId = sentMessage.key.id;
-        trackBotMessage(chatId, messageId);
-        // Store context with the SAME source media files so further replies also work
-        storeContext(chatId, messageId, sourceMedia, responseText, senderId);
-        log('💾', `Group reply context stored for ...${shortId}`);
-      }
-
-      processedCount++;
-      log('📤', `Group reply sent for ...${shortId}`);
-
-    } catch (error) {
-      log('❌', `Group reply error for ...${shortId}: ${error.message}`);
-      await safeSendMessage(sock, chatId, {
-        text: `❌ @${senderId.split('@')[0]}, error processing your question:\n_${error.message}_\n\nPlease try again later.`,
-        mentions: [senderId]
-      });
-    }
-
-    return;
-  }
-  // ======================================================================
-  // END GROUP CHAT REPLY — below is the original private chat reply logic
-  // ======================================================================
-
-  const newContent = [];
-  let userTextInput = '';
-
-  if (messageType === 'conversation') {
-    const text = content.conversation || '';
-    if (text.trim()) {
-      userTextInput = text.trim();
-      newContent.push({
-        type: 'text',
-        content: text.trim(),
-        sender: senderName,
-        timestamp: Date.now(),
-        isFollowUp: true
-      });
-      log('💬', `Follow-up text (conversation) from ...${shortId}: "${text.substring(0, 50)}..."`);
-    }
-  }
-  else if (messageType === 'extendedTextMessage') {
-    const text = content.extendedTextMessage?.text || '';
-    if (text.trim()) {
-      userTextInput = text.trim();
-      newContent.push({
-        type: 'text',
-        content: text.trim(),
-        sender: senderName,
-        timestamp: Date.now(),
-        isFollowUp: true
-      });
-      log('💬', `Follow-up text (extended) from ...${shortId}: "${text.substring(0, 50)}..."`);
-    }
-  }
-  else if (messageType === 'imageMessage') {
-    try {
-      const buffer = await downloadMediaWithRetry(msg, 5);
-      const caption = content.imageMessage.caption || '';
-
-      newContent.push({
-        type: 'image',
-        data: buffer.toString('base64'),
-        mimeType: content.imageMessage.mimetype || 'image/jpeg',
-        caption: caption,
-        timestamp: Date.now(),
-        isFollowUp: true
-      });
-      if (caption) userTextInput = caption;
-      log('📷', `Follow-up image from ...${shortId}`);
-    } catch (error) {
-      log('❌', `Image error: ${error.message}`);
-    }
-  }
-  else if (messageType === 'videoMessage') {
-    try {
-      const buffer = await downloadMediaWithRetry(msg, 5);
-      const caption = content.videoMessage.caption || '';
-
-      newContent.push({
-        type: 'video',
-        data: buffer.toString('base64'),
-        mimeType: content.videoMessage.mimetype || 'video/mp4',
-        caption: caption,
-        duration: content.videoMessage.seconds || 0,
-        timestamp: Date.now(),
-        isFollowUp: true
-      });
-      if (caption) userTextInput = caption;
-      log('🎬', `Follow-up video from ...${shortId}`);
-    } catch (error) {
-      log('❌', `Video error: ${error.message}`);
-    }
-  }
-  else if (messageType === 'audioMessage') {
-    try {
-      const buffer = await downloadMediaWithRetry(msg, 5);
-      const isVoice = content.audioMessage.ptt === true;
-
-      newContent.push({
-        type: isVoice ? 'voice' : 'audio',
-        data: buffer.toString('base64'),
-        mimeType: content.audioMessage.mimetype || 'audio/ogg',
-        duration: content.audioMessage.seconds || 0,
-        timestamp: Date.now(),
-        isFollowUp: true
-      });
-      log(isVoice ? '🎤' : '🎵', `Follow-up audio from ...${shortId}`);
-    } catch (error) {
-      log('❌', `Audio error: ${error.message}`);
-    }
-  }
-  else if (messageType === 'documentMessage') {
-    const docMime = content.documentMessage.mimetype || '';
-    const fileName = content.documentMessage.fileName || 'document';
-    const caption = content.documentMessage.caption || '';
-
-    const fileType = getFileType(docMime, fileName);
-
-    if (fileType === 'pdf') {
-      try {
-        const buffer = await downloadMediaWithRetry(msg, 5);
-
-        newContent.push({
-          type: 'pdf',
-          data: buffer.toString('base64'),
-          mimeType: 'application/pdf',
-          fileName: fileName,
-          caption: caption,
-          timestamp: Date.now(),
-          isFollowUp: true
-        });
-        if (caption) userTextInput = caption;
-        log('📄', `Follow-up PDF from ...${shortId}`);
-      } catch (error) {
-        log('❌', `PDF error: ${error.message}`);
-      }
-    }
-    else if (fileType === 'audio') {
-      try {
-        const buffer = await downloadMediaWithRetry(msg, 5);
-
-        newContent.push({
-          type: 'audio',
-          data: buffer.toString('base64'),
-          mimeType: docMime || 'audio/mpeg',
-          fileName: fileName,
-          caption: caption,
-          timestamp: Date.now(),
-          isFollowUp: true
-        });
-        if (caption) userTextInput = caption;
-        log('🎵', `Follow-up audio file from ...${shortId}`);
-      } catch (error) {
-        log('❌', `Audio file error: ${error.message}`);
-      }
-    }
-    else if (fileType === 'video') {
-      try {
-        const buffer = await downloadMediaWithRetry(msg, 5);
-
-        newContent.push({
-          type: 'video',
-          data: buffer.toString('base64'),
-          mimeType: docMime || 'video/mp4',
-          fileName: fileName,
-          caption: caption,
-          timestamp: Date.now(),
-          isFollowUp: true
-        });
-        if (caption) userTextInput = caption;
-        log('🎬', `Follow-up video file from ...${shortId}`);
-      } catch (error) {
-        log('❌', `Video file error: ${error.message}`);
-      }
-    }
-  }
-
-  if (newContent.length === 0) {
-    await safeSendMessage(sock, chatId, {
-      text: `ℹ️ @${senderId.split('@')[0]}, please include text, image, PDF, audio, or video in your reply.`,
-      mentions: [senderId]
-    });
-    return;
-  }
-
-  const isUserQuestion = isQuestion(userTextInput);
-
-  const combinedMedia = [...storedContext.mediaFiles, ...newContent];
-
-  log('🔄', `Regenerating for ...${shortId}: ${storedContext.mediaFiles.length} original + ${newContent.length} new (isQuestion: ${isUserQuestion})`);
-
-  await processMedia(sock, chatId, combinedMedia, true, storedContext.response, senderId, senderName, userTextInput);
 }
 
 let generateGeminiContentMock = null;
@@ -4726,11 +4164,11 @@ async function runStartupRecovery() {
               let targetChatId = null;
               if (isCTGroup) targetChatId = CONFIG.GROUPS.CT_TARGET;
               else if (isMRIGroup) targetChatId = CONFIG.GROUPS.MRI_TARGET;
-              
+
               for (let i = 0; i < batches.length; i++) {
                 const batch = batches[i];
                 if (batch.length === 0) continue;
-                await processMedia(sock, chatId, batch, false, null, senderId, senderId.split('@')[0], null, 3, false, targetChatId);
+                await processMedia(sock, chatId, batch, senderId, senderId.split('@')[0], 3, targetChatId);
               }
             }
           }
@@ -4752,12 +4190,16 @@ async function runStartupRecovery() {
 
 const activeProcessingUsers = new Set();
 
-async function processMedia(sockParam, chatId, mediaFiles, isFollowUp = false, previousResponse = null, senderId, senderName, userTextInput = null, targetFps = 3, isSecondaryMode = false, targetChatId = null, retryAttempt = 0) {
-  const currentSock = sockParam || sock;
-  const shortId = getShortSenderId(senderId);
-  const destinationChatId = targetChatId || chatId;
-  const isDestinationGroup = destinationChatId.endsWith('@g.us');
+async function processMedia(sockParam, chatId, mediaFiles, senderId, senderName, targetFps = 3, targetChatId = null, retryAttempt = 0) {
+  const effectiveTargetChatId = targetChatId || (isSourceGroupChat(chatId) ? resolveTargetGroupForChat(chatId) : null);
+  const destinationChatId = effectiveTargetChatId || chatId;
   const userLockKey = `${chatId}:${senderId}`;
+  const shortId = getShortSenderId(senderId);
+
+  if (isSourceGroupChat(destinationChatId)) {
+    log('🛡️', `Blocked attempt to send output into source group ${destinationChatId}`);
+    return;
+  }
 
   if (activeProcessingUsers.has(userLockKey)) {
     log('⚠️', `Concurrent processMedia execution blocked for ...${shortId} in ${chatId}`);
@@ -4767,11 +4209,10 @@ async function processMedia(sockParam, chatId, mediaFiles, isFollowUp = false, p
   activeProcessingUsers.add(userLockKey);
 
   try {
-    const counts = { images: 0, pdfs: 0, audio: 0, video: 0, texts: 0, followUps: 0 };
+    const counts = { images: 0, pdfs: 0, audio: 0, video: 0, texts: 0 };
     const textContents = [];
     const captions = [];
     const binaryMedia = [];
-    const followUpTexts = [];
 
     // === VIDEO PRE-PROCESSING START ===
     const processedMedia = [];
@@ -4790,8 +4231,7 @@ async function processMedia(sockParam, chatId, mediaFiles, isFollowUp = false, p
               data: frameData,
               mimeType: 'image/jpeg',
               caption: m.caption ? `[Frame from video] ${m.caption}` : '[Frame from video]',
-              timestamp: m.timestamp,
-              isFollowUp: m.isFollowUp
+              timestamp: m.timestamp
             });
           });
         } catch (err) {
@@ -4805,67 +4245,41 @@ async function processMedia(sockParam, chatId, mediaFiles, isFollowUp = false, p
     // === VIDEO PRE-PROCESSING END ===
 
     processedMedia.forEach(m => {
-      if (m.isFollowUp) counts.followUps++;
-
       if (m.type === 'image') {
         counts.images++;
         binaryMedia.push(m);
         if (m.caption) {
-          if (m.isFollowUp) {
-            followUpTexts.push(`[Additional image caption]: ${m.caption}`);
-          } else {
-            captions.push(`[Image caption]: ${m.caption}`);
-          }
+          captions.push(`[Image caption]: ${m.caption}`);
         }
       }
       else if (m.type === 'pdf') {
         counts.pdfs++;
         binaryMedia.push(m);
         if (m.caption) {
-          if (m.isFollowUp) {
-            followUpTexts.push(`[Additional PDF caption]: ${m.caption}`);
-          } else {
-            captions.push(`[PDF caption]: ${m.caption}`);
-          }
+          captions.push(`[PDF caption]: ${m.caption}`);
         }
       }
       else if (m.type === 'audio' || m.type === 'voice') {
         counts.audio++;
         binaryMedia.push(m);
         if (m.caption) {
-          if (m.isFollowUp) {
-            followUpTexts.push(`[Additional audio caption]: ${m.caption}`);
-          } else {
-            captions.push(`[Audio caption]: ${m.caption}`);
-          }
+          captions.push(`[Audio caption]: ${m.caption}`);
         }
       }
       else if (m.type === 'video') {
         counts.video++;
         binaryMedia.push(m);
         if (m.caption) {
-          if (m.isFollowUp) {
-            followUpTexts.push(`[Additional video caption]: ${m.caption}`);
-          } else {
-            captions.push(`[Video caption]: ${m.caption}`);
-          }
+          captions.push(`[Video caption]: ${m.caption}`);
         }
       }
       else if (m.type === 'text') {
         counts.texts++;
-        if (m.isFollowUp) {
-          followUpTexts.push(`[User follow-up from ${m.sender}]: ${m.content}`);
-        } else {
-          textContents.push(`[Text note from ${m.sender}]: ${m.content}`);
-        }
+        textContents.push(`[Text note from ${m.sender}]: ${m.content}`);
       }
     });
 
-    if (isFollowUp) {
-      log('🤖', `Processing follow-up for ...${shortId}: ${counts.images} img, ${counts.pdfs} PDF, ${counts.audio} audio, ${counts.video} video, ${counts.texts} text`);
-    } else {
-      log('🤖', `Processing for ...${shortId}: ${counts.images} img, ${counts.pdfs} PDF, ${counts.audio} audio, ${counts.video} video, ${counts.texts} text`);
-    }
+    log('🤖', `Processing for ...${shortId}: ${counts.images} img, ${counts.pdfs} PDF, ${counts.audio} audio, ${counts.video} video, ${counts.texts} text`);
 
     const contentParts = [];
     const includeFileLabels = binaryMedia.length > 1;
@@ -4906,51 +4320,7 @@ async function processMedia(sockParam, chatId, mediaFiles, isFollowUp = false, p
     const allOriginalText = [...captions, ...textContents];
     let promptText = '';
 
-    if (isFollowUp && previousResponse) {
-      const isUserQuestion = userTextInput ? isQuestion(userTextInput) : false;
-
-      if (isUserQuestion) {
-        promptText = `The user is replying to a previously generated Clinical Profile with a QUESTION or request for clarification.
-
-=== PREVIOUS CLINICAL PROFILE ===
-${previousResponse}
-=== END PREVIOUS CLINICAL PROFILE ===
-
-=== ORIGINAL MEDICAL CONTENT CONTEXT ===
-${allOriginalText.length > 0 ? allOriginalText.join('\n\n') : '(Original medical files are attached for reference)'}
-=== END ORIGINAL CONTEXT ===
-
-=== USER'S QUESTION/REQUEST ===
-${followUpTexts.join('\n\n')}
-- Be informative and thorough
-- If they ask about specific findings, explain what those findings typically mean
-- Remind them this is AI analysis for informational purposes only and not a substitute for professional medical advice
-
-DO NOT regenerate the Clinical Profile unless specifically asked. Just answer their question.`;
-      } else {
-        promptText = `The user is replying to a previously generated Clinical Profile with ADDITIONAL CONTEXT, CORRECTIONS, or NEW INFORMATION.
-
-=== PREVIOUS CLINICAL PROFILE ===
-${previousResponse}
-=== END PREVIOUS CLINICAL PROFILE ===
-
-=== ORIGINAL CONTEXT ===
-${allOriginalText.length > 0 ? allOriginalText.join('\n\n') : '(Original files are attached below)'}
-=== END ORIGINAL CONTEXT ===
-
-=== NEW ADDITIONAL INFORMATION FROM USER ===
-${followUpTexts.join('\n\n')}
-=== END NEW INFORMATION ===
-
-Please analyze ALL the content (original files + original text + NEW additional information) and generate an UPDATED Clinical Profile that incorporates the new information. Follow the standard Clinical Profile format:
-- Single paragraph starting with "Clinical Profile:"
-- Wrapped in single asterisks
-- Chronological order for dated scans
-- Exclude patient name, age, gender
-- Include the <<JSON>> block after the profile`;
-      }
-
-    } else if (binaryMedia.length > 0 && allOriginalText.length > 0) {
+    if (binaryMedia.length > 0 && allOriginalText.length > 0) {
       promptText = `Analyze these ${promptParts.join(', ')} along with the following additional text notes/context, and generate the Clinical Profile.
 
 === ADDITIONAL TEXT NOTES ===
@@ -4963,7 +4333,7 @@ For video files (or video frames provided as images), analyze visual content and
     else if (binaryMedia.length > 0) {
       promptText = `Analyze these ${promptParts.join(', ')} containing medical information and generate the Clinical Profile. For audio files, transcribe the content first. For video files (or video frames provided as images), analyze visual content and extract text.`;
     }
-else if (allOriginalText.length > 0) {
+    else if (allOriginalText.length > 0) {
       promptText = `Analyze the following text notes containing medical information and generate the Clinical Profile.
 
 === TEXT NOTES ===
@@ -4997,7 +4367,7 @@ Today's current date is ${currentDate}. Please pay extremely close attention to 
     const viewerUrl = viewerId ? `${getViewerBaseUrl()}/view/${viewerId}` : null;
 
     // --- STEP 1: Generate Primary Clinical Profile ---
-    log('🔄', `Generating Primary Response (Secondary Mode: ${isSecondaryMode})...`);
+    log('🔄', `Generating Clinical Profile...`);
     const rawPrimaryResponse = await generateGeminiContent(requestContent, CONFIG.SYSTEM_INSTRUCTION);
 
     // Parse JSON from response
@@ -5020,91 +4390,6 @@ Today's current date is ${currentDate}. Please pay extremely close attention to 
       void saveViewerEntryToMongo(viewerId, viewerEntry);
     }
 
-    if (isSecondaryMode && !isFollowUp) {
-      // Build mentions array for this message
-      const step1Mentions = getValidMentions(senderId);
-      let step1SenderText = '';
-      if (targetChatId) {
-        const senderContact = formatSenderContact(senderId, senderName);
-        step1SenderText = senderContact.text;
-        if (senderContact.mentionId && !step1Mentions.includes(senderContact.mentionId)) {
-          step1Mentions.push(senderContact.mentionId);
-        }
-      }
-      const step1Text = buildWhatsappClinicalMessage({
-        headerPrefix: '📝 *Clinical Profile (Step 1):*\n\n',
-        cleanPrimaryText: primaryResponseText,
-        jsonData,
-        viewerUrl,
-        mediaSummary,
-        senderContactText: step1SenderText,
-        includeFooter: destinationChatId.endsWith('@g.us')
-      });
-
-      await safeSendMessage(sock, destinationChatId, {
-        text: step1Text,
-        mentions: step1Mentions.length ? step1Mentions : undefined
-      });
-      log('📤', `Sent Primary (Step 1) to ...${shortId}`);
-
-      // --- STEP 2: Generate Secondary Analysis ---
-      log('🔄', `Generating Secondary Analysis...`);
-
-      const secondaryPrompt = `${SECONDARY_TRIGGER_PROMPT}
-
-=== CLINICAL PROFILE ===
-${primaryResponseText}
-=== END PROFILE ===`;
-
-      const secondaryRequestContent = [secondaryPrompt];
-      const secondaryResponseText = await generateGeminiContent(secondaryRequestContent, SECONDARY_SYSTEM_INSTRUCTION);
-
-      // Build mentions array for secondary message
-      const step2Mentions = getValidMentions(senderId);
-      let finalSecondaryText = `🧠 *Secondary Analysis (Step 2):*\n\n${secondaryResponseText}`;
-      if (viewerUrl && destinationChatId.endsWith('@g.us')) {
-        finalSecondaryText += formatInteractiveViewerBlock(viewerUrl);
-      }
-      finalSecondaryText += `\n\n${mediaSummary}`;
-      if (targetChatId) {
-        const senderContact = formatSenderContact(senderId, senderName);
-        finalSecondaryText += senderContact.text;
-        if (senderContact.mentionId && !step2Mentions.includes(senderContact.mentionId)) {
-          step2Mentions.push(senderContact.mentionId);
-        }
-      }
-      // Add footer to all chats
-finalSecondaryText += GROUP_REPLY_FOOTER;
-
-      processedCount++;
-
-      console.log('\n' + '═'.repeat(60));
-      console.log(`👤 User: ${senderName} (...${shortId})`);
-      console.log(`📊 CHAINED ANALYSIS COMPLETE`);
-      console.log(`⏰ ${new Date().toLocaleString()}`);
-      console.log('═'.repeat(60));
-      console.log(finalSecondaryText);
-      console.log('═'.repeat(60) + '\n');
-
-      const sentMessage = await safeSendMessage(sock, destinationChatId, {
-        text: finalSecondaryText,
-        mentions: step2Mentions.length ? step2Mentions : undefined
-      });
-
-      if (sentMessage?.key?.id) {
-        const messageId = sentMessage.key.id;
-        trackBotMessage(destinationChatId, messageId);
-        storeContext(destinationChatId, messageId, mediaFiles, secondaryResponseText, senderId);
-        log('💾', `Secondary Context stored for ...${shortId}`);
-      }
-      log('📤', `Sent Secondary (Step 2) to target!`);
-
-      return;
-    }
-
-
-    // --- NORMAL PRIMARY MODE or FOLLOW-UP HANDLING ---
-
     if (!primaryResponseText || primaryResponseText.trim() === '') {
       throw new Error('Received empty response from AI');
     }
@@ -5114,7 +4399,6 @@ finalSecondaryText += GROUP_REPLY_FOOTER;
 
     console.log('\n' + '═'.repeat(60));
     console.log(`👤 User: ${senderName} (...${shortId})`);
-    if (isFollowUp) console.log(`🔄 FOLLOW-UP RESPONSE`);
     console.log(`📊 ${counts.images} img, ${counts.pdfs} PDF, ${counts.audio} audio, ${counts.video} video, ${counts.texts} text`);
     console.log(`⏰ ${new Date().toLocaleString()}`);
     console.log('═'.repeat(60));
@@ -5129,13 +4413,13 @@ finalSecondaryText += GROUP_REPLY_FOOTER;
       ? primaryResponseText
       : primaryResponseText.substring(0, 60000) + '\n\n_(truncated)_';
 
-    const captionHeader = (targetChatId && allOriginalText.length > 0)
+    const captionHeader = (effectiveTargetChatId && allOriginalText.length > 0)
       ? allOriginalText.map(t => t.replace(/^\[.*?\]:\s*/, '')).join('\n')
       : '';
 
     const finalMentions = getValidMentions(senderId);
     let senderContactText = '';
-    if (targetChatId) {
+    if (effectiveTargetChatId) {
       const senderContact = formatSenderContact(senderId, senderName);
       senderContactText = senderContact.text;
       if (senderContact.mentionId && !finalMentions.includes(senderContact.mentionId)) {
@@ -5162,8 +4446,6 @@ finalSecondaryText += GROUP_REPLY_FOOTER;
     if (sentMessage?.key?.id) {
       const messageId = sentMessage.key.id;
       trackBotMessage(destinationChatId, messageId);
-      storeContext(destinationChatId, messageId, mediaFiles, primaryResponseText, senderId);
-      log('💾', `Context stored for ...${shortId}`);
     }
 
     log('📤', `Sent to target/chat!`);
@@ -5177,18 +4459,20 @@ finalSecondaryText += GROUP_REPLY_FOOTER;
     if (retryAttempt === 0) {
       log('⏳', `Generation/Send failed. Scheduling retry in 5 mins for ...${shortId}`);
 
-      try {
-        await safeSendMessage(getActiveSock(sockParam), destinationChatId, {
-          text: `⚠️ *High Traffic / Network Alert*\n\nThe AI model is currently overloaded/unstable. I have queued your request and will *automatically retry in 5 minutes*.\n\nPlease do not resend the files.`,
-          mentions: getValidMentions(senderId).length ? getValidMentions(senderId) : undefined
-        });
-      } catch (alertErr) {
-        log('⚠️', `Could not send High Traffic alert (socket offline): ${alertErr.message}`);
+      if (!isSourceGroupChat(destinationChatId)) {
+        try {
+          await safeSendMessage(getActiveSock(sockParam), destinationChatId, {
+            text: `⚠️ *High Traffic / Network Alert*\n\nThe AI model is currently overloaded/unstable. I have queued your request and will *automatically retry in 5 minutes*.\n\nPlease do not resend the files.`,
+            mentions: getValidMentions(senderId).length ? getValidMentions(senderId) : undefined
+          });
+        } catch (alertErr) {
+          log('⚠️', `Could not send High Traffic alert (socket offline): ${alertErr.message}`);
+        }
       }
 
       setTimeout(() => {
         log('🔄', `Executing 5-minute retry for ...${shortId}`);
-        processMedia(null, chatId, mediaFiles, isFollowUp, previousResponse, senderId, senderName, userTextInput, targetFps, isSecondaryMode, targetChatId, 1);
+        processMedia(null, chatId, mediaFiles, senderId, senderName, targetFps, effectiveTargetChatId, 1);
       }, 300000);
 
       return;
@@ -5196,13 +4480,15 @@ finalSecondaryText += GROUP_REPLY_FOOTER;
 
     await markUserBufferFailed(chatId, senderId);
 
-    try {
-      await safeSendMessage(getActiveSock(sockParam), destinationChatId, {
-        text: `❌ @${senderId.split('@')[0]}, error processing your request:\n_${error.message}_\n\nPlease try again later.`,
-        mentions: getValidMentions(senderId).length ? getValidMentions(senderId) : undefined
-      });
-    } catch (finalErr) {
-      log('⚠️', `Could not send final error message (socket offline): ${finalErr.message}`);
+    if (!isSourceGroupChat(destinationChatId)) {
+      try {
+        await safeSendMessage(getActiveSock(sockParam), destinationChatId, {
+          text: `❌ @${senderId.split('@')[0]}, error processing your request:\n_${error.message}_\n\nPlease try again later.`,
+          mentions: getValidMentions(senderId).length ? getValidMentions(senderId) : undefined
+        });
+      } catch (finalErr) {
+        log('⚠️', `Could not send final error message (socket offline): ${finalErr.message}`);
+      }
     }
   } finally {
     activeProcessingUsers.delete(userLockKey);
@@ -5218,12 +4504,11 @@ console.log('║         WhatsApp Clinical Profile Bot v3.5              ║');
 console.log('║                                                        ║');
 console.log('║  📷 Images 📄 PDFs 🎤 Voice 🎵 Audio 🎬 Video 💬 Text ║');
 console.log('║                                                        ║');
-console.log('║  🌍 UNIVERSAL MODE: Works in any chat (Group or Private)║');
+console.log('║  💬 DIRECT MESSAGES: Buffers 60s then auto-replies       ║');
+console.log('║  🔇 SOURCE SILENCE: Never replies in CT/MRI Source       ║');
 console.log('║  🔄 AUTO-GROUPS: Monitors Source/Target -> Sends to Target (60s)║');
 console.log('║  🔀 SMART BATCHING: Splits distinct patients automatically║');
 console.log('║  🎥 SMART VIDEO: Oversamples & Picks Sharpest Frames   ║');
-console.log('║      Use: . (3fps), .2 (2fps), .1 (1fps)               ║');
-console.log('║  🧠 SECONDARY ANALYSIS: Use .. (double dot) for Chain  ║');
 console.log('║  📥 INPUT SUMMARY: Code-verified media count in report ║');
 console.log('║  🗜️ EGRESS SAVER: In-memory image compression active   ║');
 console.log('║  🔧 AUTO-HEAL: Signal session key auto-repair + 428 fix║');
@@ -5233,8 +4518,7 @@ console.log('║  👤 SENDER CONTACT: @mention tag for source sender     ║');
 console.log('║  🔄 EMPTY MSG RETRY: Auto-retry empty source group msgs║');
 console.log('║                                                        ║');
 console.log('║  ✨ Per-User Buffers - Each user processed separately  ║');
-console.log('║  ↩️ Reply to ask questions OR add context               ║');
-console.log('║  🗄 MongoDB Persistent Sessions                        ║');
+console.log('║  🗄 MongoDB Persistent Sessions + 48h Media Viewer      ║');
 console.log('║  🔑 Multi-Key Rotation (2hrs) + Failover Active        ║');
 console.log('╚══════════════════════════════════════════════════════════╝\n');
 
@@ -5346,8 +4630,6 @@ export {
   MAX_MONGO_VIEWER_BYTES,
   getViewerEntry,
   saveViewerEntryToMongo,
-  chatContexts,
-  storeContext,
   DEFAULT_ALLOWED_RENDER_SERVICE_IDS,
   getCurrentRenderServiceId,
   isAuthorizedRenderInstance,
@@ -5355,7 +4637,13 @@ export {
   getViewerBaseUrl,
   extractSentenceMediaRefs,
   stripInlineCitations,
-  normalizeIllegibleFields
+  normalizeIllegibleFields,
+  handleMessage,
+  resetUserTimeout,
+  clearUserTimeout,
+  flushUserBufferAndProcess,
+  isSourceGroupChat,
+  chatMediaBuffers
 };
 
 if (process.env.NODE_ENV !== 'test' && process.argv[1] && (process.argv[1].endsWith('index.js') || process.argv[1].endsWith('index'))) {

@@ -39,7 +39,14 @@ import {
   normalizeIllegibleFields,
   MAX_MONGO_VIEWER_BYTES,
   getViewerEntry,
-  saveViewerEntryToMongo
+  saveViewerEntryToMongo,
+  setGenerateGeminiContentMock,
+  processMedia,
+  handleMessage,
+  clearUserTimeout,
+  flushUserBufferAndProcess,
+  isSourceGroupChat,
+  chatMediaBuffers
 } from '../index.js';
 
 import {
@@ -641,6 +648,115 @@ assert.ok(mediaViewerStore.has(l2Id), 'Reading from L2 MongoDB must warm entry b
 mediaViewerStore.clear();
 console.log('  ✅ PASS: Clean uncited WhatsApp layout, clickable viewer citations, 48h L2 Mongo fallback & size-cap verified.');
 
+// ----------------------------------------------------
+// Test 15: Command & Reply Removal + Source Group Silence + 60s DM Auto-Reply
+// ----------------------------------------------------
+console.log('\nTest 15: Legacy Commands Removed, Strict Source Silence & 60s DM Auto-Process');
+const origGroupsT15 = { ...CONFIG.GROUPS };
+CONFIG.GROUPS.CT_SOURCE = '120363000000000001@g.us';
+CONFIG.GROUPS.CT_TARGET = '120363000000000002@g.us';
+CONFIG.GROUPS.MRI_SOURCE = '120363000000000003@g.us';
+CONFIG.GROUPS.MRI_TARGET = '120363000000000004@g.us';
+
+assert.strictEqual(CONFIG.DM_PROCESS_DELAY_MS, 60000, 'DM auto-process debounce delay must be 60s');
+assert.strictEqual(CONFIG.AUTO_PROCESS_DELAY_MS, 60000, 'Auto-group debounce delay must be 60s');
+assert.strictEqual(CONFIG.COMMANDS, undefined, 'Legacy CONFIG.COMMANDS must be removed');
+assert.strictEqual(isSourceGroupChat(CONFIG.GROUPS.CT_SOURCE), true);
+assert.strictEqual(isSourceGroupChat(CONFIG.GROUPS.CT_TARGET), false);
+
+const t15Sent = [];
+const t15Sock = {
+  user: { id: '910000000000:1@s.whatsapp.net' },
+  sendMessage: async (jid, content) => {
+    t15Sent.push({ jid, text: content?.text || '' });
+    return { key: { id: `t15_msg_${t15Sent.length}` } };
+  }
+};
+setMockSock(t15Sock);
+setGenerateGeminiContentMock(async () => {
+  return `*Clinical Profile: 45-year-old presenting with acute severe headache since morning.*\n\n<<JSON>>{"mrn":"NA","age":"45","sex":"M","study":"CT Brain","brief":"Acute headache","illegible_fields":[]}<<JSON>>`;
+});
+
+try {
+  chatMediaBuffers.clear();
+
+  // 15.1 Legacy commands & quoted replies in CT_SOURCE must produce ZERO replies to CT_SOURCE
+  const sourceSender = '919111111111@s.whatsapp.net';
+  for (const cmdText of ['help', '?', 'clear', 'status', 'ping', '.', '..', '.1', '..2']) {
+    await handleMessage({
+      key: { remoteJid: CONFIG.GROUPS.CT_SOURCE, participant: sourceSender, id: `src_cmd_${cmdText}` },
+      pushName: 'Source Tech',
+      message: { conversation: cmdText }
+    });
+  }
+  await handleMessage({
+    key: { remoteJid: CONFIG.GROUPS.CT_SOURCE, participant: sourceSender, id: 'src_reply_1' },
+    pushName: 'Source Tech',
+    message: {
+      extendedTextMessage: {
+        text: 'What does this scan show?',
+        contextInfo: { stanzaId: 'any_bot_msg_id', participant: '910000000000@s.whatsapp.net' }
+      }
+    }
+  });
+  assert.strictEqual(t15Sent.length, 0, 'CT_SOURCE commands and replies must NEVER trigger immediate bot replies');
+
+  // 15.2 Clinical note in CT_SOURCE + flush forwards ONLY to CT_TARGET, NEVER CT_SOURCE
+  clearUserTimeout(CONFIG.GROUPS.CT_SOURCE, sourceSender);
+  await handleMessage({
+    key: { remoteJid: CONFIG.GROUPS.CT_SOURCE, participant: sourceSender, id: 'src_note_1' },
+    pushName: 'Source Tech',
+    message: { conversation: '45M headache for 6 hours, r/o SAH' }
+  });
+  clearUserTimeout(CONFIG.GROUPS.CT_SOURCE, sourceSender);
+  await flushUserBufferAndProcess(CONFIG.GROUPS.CT_SOURCE, sourceSender, 'Source Tech');
+  assert.strictEqual(t15Sent.some(m => m.jid === CONFIG.GROUPS.CT_SOURCE), false, 'Bot must NEVER send any message into CT_SOURCE');
+  assert.strictEqual(t15Sent.filter(m => m.jid === CONFIG.GROUPS.CT_TARGET).length, 1, 'Buffered clinical note in CT_SOURCE must forward to CT_TARGET');
+
+  // 15.3 Target Group plain text (help/chatter) must be ignored cleanly
+  const targetSentBefore = t15Sent.length;
+  await handleMessage({
+    key: { remoteJid: CONFIG.GROUPS.MRI_TARGET, participant: sourceSender, id: 'tgt_txt_1' },
+    pushName: 'Doctor',
+    message: { conversation: 'help check patient now' }
+  });
+  assert.strictEqual(t15Sent.length, targetSentBefore, 'MRI_TARGET plain text must never trigger bot messages');
+  assert.strictEqual(chatMediaBuffers.get(CONFIG.GROUPS.MRI_TARGET)?.size || 0, 0, 'MRI_TARGET plain text must not buffer');
+
+  // 15.4 Direct Message (DM) buffers text/commands with 60s wait (0 instant replies) & flushes Clinical Profile to DM
+  t15Sent.length = 0;
+  const dmJid = '919222222222@s.whatsapp.net';
+  await handleMessage({
+    key: { remoteJid: dmJid, id: 'dm_msg_1' },
+    pushName: 'Clinician DM',
+    message: { conversation: 'help' }
+  });
+  await handleMessage({
+    key: { remoteJid: dmJid, id: 'dm_msg_2' },
+    pushName: 'Clinician DM',
+    message: { conversation: 'Patient has severe headache since morning.' }
+  });
+  assert.strictEqual(t15Sent.length, 0, 'DM must wait during 60s buffer window and never fire instant command replies');
+  assert.strictEqual(chatMediaBuffers.get(dmJid)?.get(dmJid)?.length, 2, 'DM must buffer incoming messages before auto-processing');
+  clearUserTimeout(dmJid, dmJid);
+  await flushUserBufferAndProcess(dmJid, dmJid, 'Clinician DM');
+  assert.strictEqual(t15Sent.length, 1, 'DM flush must send generated Clinical Profile back to sender');
+  assert.strictEqual(t15Sent[0].jid, dmJid);
+  assert.ok(t15Sent[0].text.includes('*Clinical Profile:'), 'DM response must contain Clinical Profile');
+
+  // 15.5 processMedia hard safety guard blocks source group errors even on AI failure
+  t15Sent.length = 0;
+  setGenerateGeminiContentMock(async () => { throw new Error('Simulated overload'); });
+  await processMedia(t15Sock, CONFIG.GROUPS.CT_SOURCE, [{ type: 'text', content: 'test', sender: 'Tech' }], sourceSender, 'Tech', 3, CONFIG.GROUPS.CT_SOURCE, 1);
+  assert.strictEqual(t15Sent.length, 0, 'processMedia must NEVER send error messages into CT_SOURCE');
+  console.log('  ✅ PASS: Legacy commands/replies removed, strict source-group silence verified, and 60s DM auto-processing verified.');
+} finally {
+  Object.assign(CONFIG.GROUPS, origGroupsT15);
+  chatMediaBuffers.clear();
+  setGenerateGeminiContentMock(null);
+  setMockSock(null);
+}
+
 console.log('\n--------------------------------------------------');
-console.log('Summary: All 14 Test Suites Passed Successfully!');
+console.log('Summary: All 15 Test Suites Passed Successfully!');
 console.log('--------------------------------------------------\n');

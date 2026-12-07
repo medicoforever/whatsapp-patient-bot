@@ -122,7 +122,7 @@ await runAsyncTest('processMedia includes deterministic media summary and source
     { type: 'pdf', data: Buffer.from('pdf1').toString('base64'), mimeType: 'application/pdf', caption: '' }
   ];
 
-  await processMedia(mockSock, '120363405051771143@g.us', testMedia, false, null, '919876543210@s.whatsapp.net', 'Test Doctor');
+  await processMedia(mockSock, '120363405051771143@g.us', testMedia, '919876543210@s.whatsapp.net', 'Test Doctor');
 
   assert.strictEqual(sentMessages.length, 1, 'Should have sent 1 message');
   const text = sentMessages[0].content.text;
