@@ -683,13 +683,13 @@ try {
   // 15.1 Legacy commands & quoted replies in CT_SOURCE must produce ZERO replies to CT_SOURCE
   const sourceSender = '919111111111@s.whatsapp.net';
   for (const cmdText of ['help', '?', 'clear', 'status', 'ping', '.', '..', '.1', '..2']) {
-    await handleMessage({
+    await handleMessage(t15Sock, {
       key: { remoteJid: CONFIG.GROUPS.CT_SOURCE, participant: sourceSender, id: `src_cmd_${cmdText}` },
       pushName: 'Source Tech',
       message: { conversation: cmdText }
     });
   }
-  await handleMessage({
+  await handleMessage(t15Sock, {
     key: { remoteJid: CONFIG.GROUPS.CT_SOURCE, participant: sourceSender, id: 'src_reply_1' },
     pushName: 'Source Tech',
     message: {
@@ -700,10 +700,13 @@ try {
     }
   });
   assert.strictEqual(t15Sent.length, 0, 'CT_SOURCE commands and replies must NEVER trigger immediate bot replies');
+  assert.strictEqual(chatMediaBuffers.get(CONFIG.GROUPS.CT_SOURCE)?.get(sourceSender)?.length, 6, 'Dot triggers (. / .. / .1 / ..2) must be ignored silently while non-command notes buffer normally');
+  clearUserTimeout(CONFIG.GROUPS.CT_SOURCE, sourceSender);
+  chatMediaBuffers.clear();
 
   // 15.2 Clinical note in CT_SOURCE + flush forwards ONLY to CT_TARGET, NEVER CT_SOURCE
   clearUserTimeout(CONFIG.GROUPS.CT_SOURCE, sourceSender);
-  await handleMessage({
+  await handleMessage(t15Sock, {
     key: { remoteJid: CONFIG.GROUPS.CT_SOURCE, participant: sourceSender, id: 'src_note_1' },
     pushName: 'Source Tech',
     message: { conversation: '45M headache for 6 hours, r/o SAH' }
@@ -715,7 +718,7 @@ try {
 
   // 15.3 Target Group plain text (help/chatter) must be ignored cleanly
   const targetSentBefore = t15Sent.length;
-  await handleMessage({
+  await handleMessage(t15Sock, {
     key: { remoteJid: CONFIG.GROUPS.MRI_TARGET, participant: sourceSender, id: 'tgt_txt_1' },
     pushName: 'Doctor',
     message: { conversation: 'help check patient now' }
@@ -726,12 +729,12 @@ try {
   // 15.4 Direct Message (DM) buffers text/commands with 60s wait (0 instant replies) & flushes Clinical Profile to DM
   t15Sent.length = 0;
   const dmJid = '919222222222@s.whatsapp.net';
-  await handleMessage({
+  await handleMessage(t15Sock, {
     key: { remoteJid: dmJid, id: 'dm_msg_1' },
     pushName: 'Clinician DM',
     message: { conversation: 'help' }
   });
-  await handleMessage({
+  await handleMessage(t15Sock, {
     key: { remoteJid: dmJid, id: 'dm_msg_2' },
     pushName: 'Clinician DM',
     message: { conversation: 'Patient has severe headache since morning.' }
@@ -740,9 +743,9 @@ try {
   assert.strictEqual(chatMediaBuffers.get(dmJid)?.get(dmJid)?.length, 2, 'DM must buffer incoming messages before auto-processing');
   clearUserTimeout(dmJid, dmJid);
   await flushUserBufferAndProcess(dmJid, dmJid, 'Clinician DM');
-  assert.strictEqual(t15Sent.length, 1, 'DM flush must send generated Clinical Profile back to sender');
-  assert.strictEqual(t15Sent[0].jid, dmJid);
-  assert.ok(t15Sent[0].text.includes('*Clinical Profile:'), 'DM response must contain Clinical Profile');
+  assert.strictEqual(t15Sent.length, 2, 'DM flush must send generated Clinical Profile batches back to sender');
+  assert.ok(t15Sent.every(m => m.jid === dmJid), 'Every DM response must target the DM sender');
+  assert.ok(t15Sent.every(m => m.text.includes('*Clinical Profile:')), 'Every DM response must contain Clinical Profile');
 
   // 15.5 processMedia hard safety guard blocks source group errors even on AI failure
   t15Sent.length = 0;
