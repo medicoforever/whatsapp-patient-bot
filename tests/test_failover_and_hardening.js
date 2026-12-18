@@ -646,7 +646,46 @@ assert.strictEqual(restored.status, 'ok');
 assert.strictEqual(restored.entry.profileText, '*Clinical Profile: L2 restored [#1].*');
 assert.ok(mediaViewerStore.has(l2Id), 'Reading from L2 MongoDB must warm entry back into L1 RAM cache');
 mediaViewerStore.clear();
-console.log('  ✅ PASS: Clean uncited WhatsApp layout, clickable viewer citations, 48h L2 Mongo fallback & size-cap verified.');
+
+// 14.5 Single-page (1 file) viewer scroll-to-image & back-to-sentence regression check
+const singleVid = storeMediaForViewer([{
+  type: 'image',
+  data: Buffer.from('single_page_img').toString('base64'),
+  mimeType: 'image/jpeg',
+  caption: 'Single Referral Sheet'
+}]);
+const singleEntry = mediaViewerStore.get(singleVid);
+singleEntry.profileText = '*Clinical Profile: First sentence without tag. Second sentence describing seizure episode. Third sentence requesting MRI Brain.*';
+singleEntry.brief = 'H/o seizure, r/o structural lesion';
+singleEntry.alerts = ['✍️ Unclear handwriting: dose 500mg vs 250mg'];
+
+const singleSrv = http.createServer(app);
+await new Promise(resolve => singleSrv.listen(0, resolve));
+try {
+  const sPort = singleSrv.address().port;
+  const sResp = await fetch(`http://localhost:${sPort}/view/${singleVid}`);
+  assert.strictEqual(sResp.status, 200);
+  const sHtml = await sResp.text();
+  assert.ok(sHtml.includes('id="media-1"'), 'Single-page viewer must render #media-1');
+  assert.ok(sHtml.includes('Verify #1 ↗'), 'Single-page handwriting alert must offer Verify #1 ↗ even without [#1] tag');
+  assert.ok(sHtml.includes('href="#media-1"'), 'Single-page claim links should fall back directly to #media-1 without server reload');
+  assert.ok(sHtml.includes("window.getComputedStyle(banner).display !== 'none'"), 'focusMedia must check banner visibility before scrolling to banner vs #media-1');
+  assert.ok(sHtml.includes('TOTAL_MEDIA > 1') && sHtml.includes('sessionStorage'), 'Single-page viewer must skip ?files=1 URL pollution and remember exact clicked claim');
+  assert.strictEqual(sHtml.includes('class="claim-link active-claim"'), false, 'Default single-page viewer must not pre-highlight all sentences as active-claim');
+
+  // Even if opened with ?files=1, single-page viewer must not show redundant subset banner or mark every sentence active
+  const sqResp = await fetch(`http://localhost:${sPort}/view/${singleVid}?files=1`);
+  assert.strictEqual(sqResp.status, 200);
+  const sqHtml = await sqResp.text();
+  assert.strictEqual(sqHtml.includes('class="claim-link active-claim"'), false, 'Single-page ?files=1 must not pre-highlight every sentence as active-claim');
+  assert.strictEqual(sqHtml.includes('Showing ONLY cited media: #1 (1 of 1)'), false, 'Single-page ?files=1 must not show redundant 1-of-1 subset banner');
+  assert.ok(sqHtml.includes('id="backToSourceFab" onclick="scrollBackToClicked()">↑ Profile</button>'), 'Single-page ?files=1 must keep default ↑ Profile label until a sentence is clicked');
+} finally {
+  singleSrv.close();
+  mediaViewerStore.clear();
+}
+
+console.log('  ✅ PASS: Clean uncited WhatsApp layout, clickable viewer citations, single-page scroll/back fix, 48h L2 Mongo fallback & size-cap verified.');
 
 // ----------------------------------------------------
 // Test 15: Command & Reply Removal + Source Group Silence + 60s DM Auto-Reply

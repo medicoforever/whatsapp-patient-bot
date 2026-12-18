@@ -1633,11 +1633,12 @@ function renderCitedSegmentsHtml(segments, mediaCount, requestedFiles = []) {
     if (effectiveRefs.length > 0) {
       const refsJson = JSON.stringify(effectiveRefs);
       const filesQuery = effectiveRefs.join(',');
-      const isActiveSeg = requestedFiles.length > 0 && requestedFiles.length === effectiveRefs.length && effectiveRefs.every(r => requestedFiles.includes(r));
+      const isActiveSeg = mediaCount > 1 && requestedFiles.length > 0 && requestedFiles.length === effectiveRefs.length && effectiveRefs.every(r => requestedFiles.includes(r));
+      const linkHref = mediaCount > 1 ? `?files=${filesQuery}` : `#media-${effectiveRefs[0]}`;
       const badgesHtml = effectiveRefs
         .map(r => `<button type="button" class="claim-badge" data-target="${r}" onclick="focusMedia([${r}], this, event)">#${r} only ↗</button>`)
         .join('');
-      return `<span class="claim-item"><a href="?files=${filesQuery}" class="claim-link${isActiveSeg ? ' active-claim' : ''}" data-files="${filesQuery}" onclick="return focusMedia(${refsJson}, this, event);">${escapeHtml(seg)}</a> ${badgesHtml}</span>`;
+      return `<span class="claim-item"><a href="${linkHref}" class="claim-link${isActiveSeg ? ' active-claim' : ''}" data-files="${filesQuery}" onclick="return focusMedia(${refsJson}, this, event);">${escapeHtml(seg)}</a> ${badgesHtml}</span>`;
     }
     return `<span class="claim-item"><span>${escapeHtml(seg)}</span></span>`;
   }).join(' ');
@@ -1664,7 +1665,8 @@ function renderInteractiveProfileHtml(entry, requestedFiles = []) {
   const alertsHtml = (Array.isArray(entry?.alerts) && entry.alerts.length > 0)
     ? `<div class="alerts-box">${entry.alerts.map(a => {
         const alertRefs = extractSentenceMediaRefs(a, mediaCount);
-        const alertBadges = alertRefs
+        const effectiveAlertRefs = alertRefs.length > 0 ? alertRefs : (mediaCount === 1 ? [1] : []);
+        const alertBadges = effectiveAlertRefs
           .map(r => `<button type="button" class="claim-badge" data-target="${r}" onclick="focusMedia([${r}], this, event)">Verify #${r} ↗</button>`)
           .join('');
         return `<div class="alert-item"><span>${escapeHtml(a)}</span>${alertBadges ? ` ${alertBadges}` : ''}</div>`;
@@ -1758,11 +1760,12 @@ app.get('/view/:viewerId', async (req, res) => {
   res.setHeader('Cache-Control', `public, max-age=${maxAgeSeconds}`);
 
   const requestedFiles = parseRequestedFileIndices(req.query?.files || req.query?.file, media.length);
-  const activeSet = requestedFiles.length > 0 ? new Set(requestedFiles) : null;
+  const isMultiSubsetActive = media.length > 1 && requestedFiles.length > 0;
+  const activeSet = isMultiSubsetActive ? new Set(requestedFiles) : null;
   const mediaHtml = renderMediaCardsMarkup(media, viewerId, activeSet);
   const interactiveProfileHtml = renderInteractiveProfileHtml(entry, requestedFiles);
-  const filterBannerStyle = requestedFiles.length > 0 ? 'display:flex;' : 'display:none;';
-  const filterBannerText = requestedFiles.length > 0
+  const filterBannerStyle = isMultiSubsetActive ? 'display:flex;' : 'display:none;';
+  const filterBannerText = isMultiSubsetActive
     ? `🎯 Showing ONLY cited media: ${requestedFiles.map(n => `#${n}`).join(', ')} (${requestedFiles.length} of ${media.length})`
     : '';
 
@@ -1978,14 +1981,36 @@ app.get('/view/:viewerId', async (req, res) => {
             <img id="fsImage" src="" alt="Fullscreen">
         </div>
         <div class="fab-dock">
-            <button type="button" class="all-fab" id="showAllFab" style="${requestedFiles.length > 0 && media.length > 1 ? 'display:inline-block;' : 'display:none;'}" onclick="showAllMedia()">All (${media.length})</button>
-            <button type="button" class="top-fab" id="backToSourceFab" onclick="scrollBackToClicked()">${requestedFiles.length > 0 ? '↩ Back to Sentence' : '↑ Profile'}</button>
+            <button type="button" class="all-fab" id="showAllFab" style="${isMultiSubsetActive ? 'display:inline-block;' : 'display:none;'}" onclick="showAllMedia()">All (${media.length})</button>
+            <button type="button" class="top-fab" id="backToSourceFab" onclick="scrollBackToClicked()">${isMultiSubsetActive ? '↩ Back to Sentence' : '↑ Profile'}</button>
         </div>
 
         <script>
             const TOTAL_MEDIA = ${media.length};
-            let lastClickedTriggerEl = document.querySelector('.claim-link.active-claim') || null;
+            const CLAIM_STORAGE_KEY = 'viewer_last_claim:' + window.location.pathname;
+            function assignClaimIds() {
+                document.querySelectorAll('.claim-item .claim-link, .alert-item').forEach((el, idx) => {
+                    if (!el.getAttribute('data-claim-idx')) {
+                        el.setAttribute('data-claim-idx', String(idx));
+                    }
+                });
+            }
+            assignClaimIds();
+            function restoreSavedClaimEl() {
+                try {
+                    const savedIdx = sessionStorage.getItem(CLAIM_STORAGE_KEY);
+                    if (savedIdx !== null && savedIdx !== '') {
+                        return document.querySelector('[data-claim-idx="' + savedIdx + '"]') || null;
+                    }
+                } catch (e) {}
+                return null;
+            }
+            let lastClickedTriggerEl = restoreSavedClaimEl() || document.querySelector('.claim-link.active-claim') || null;
             let lastProfileScrollY = 0;
+            if (lastClickedTriggerEl) {
+                const initBackFab = document.getElementById('backToSourceFab');
+                if (initBackFab) initBackFab.textContent = '↩ Back to Sentence';
+            }
 
             function flashTarget(el) {
                 if (!el || !el.classList) return;
@@ -1996,7 +2021,7 @@ app.get('/view/:viewerId', async (req, res) => {
             function scrollBackToClicked() {
                 const target = (lastClickedTriggerEl && document.body.contains(lastClickedTriggerEl))
                     ? lastClickedTriggerEl
-                    : document.querySelector('.claim-link.active-claim');
+                    : (restoreSavedClaimEl() || document.querySelector('.claim-link.active-claim'));
                 if (target) {
                     target.scrollIntoView({ behavior: 'smooth', block: 'center' });
                     flashTarget(target);
@@ -2022,6 +2047,10 @@ app.get('/view/:viewerId', async (req, res) => {
                     lastProfileScrollY = window.scrollY || window.pageYOffset || 0;
                     const parentItem = triggerEl.closest ? triggerEl.closest('.claim-item, .alert-item') : null;
                     lastClickedTriggerEl = (parentItem && parentItem.querySelector('.claim-link')) || parentItem || triggerEl;
+                    const claimIdx = lastClickedTriggerEl.getAttribute && lastClickedTriggerEl.getAttribute('data-claim-idx');
+                    if (claimIdx !== null && claimIdx !== '') {
+                        try { sessionStorage.setItem(CLAIM_STORAGE_KEY, claimIdx); } catch (e) {}
+                    }
                 }
                 const wanted = new Set(list);
                 let firstMatch = null;
@@ -2060,11 +2089,13 @@ app.get('/view/:viewerId', async (req, res) => {
                 if (showAllFab && TOTAL_MEDIA > 1) {
                     showAllFab.style.display = 'inline-block';
                 }
-                if (window.history && window.history.replaceState) {
+                if (window.history && window.history.replaceState && TOTAL_MEDIA > 1) {
                     window.history.replaceState(null, '', window.location.pathname + '?files=' + list.join(','));
                 }
                 if (firstMatch) {
-                    (banner || firstMatch).scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    const isBannerVisible = banner && window.getComputedStyle(banner).display !== 'none';
+                    const scrollTarget = isBannerVisible ? banner : firstMatch;
+                    scrollTarget.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }
                 return false;
             }
